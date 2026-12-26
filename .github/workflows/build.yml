@@ -19,7 +19,14 @@ jobs:
         run: .\build-all.ps1 -Configuration Release
       - name: Test
         shell: pwsh
-        run: dotnet test Krypton.Tests\Krypton.Tests.csproj -c Release --logger "console;verbosity=normal"
+        run: |
+          New-Item -ItemType Directory "$env:RUNNER_TEMP\a target" | Out-Null
+          $env:KRYPTON_TEST_KEEP = "$env:RUNNER_TEMP\a target"
+          dotnet test Krypton.Tests\Krypton.Tests.csproj -c Release --logger "console;verbosity=normal"
+      - name: Launcher
+        shell: cmd
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File krypton-calistir.ps1 -Target "%RUNNER_TEMP%\a target\target.exe" -Yes
       - name: Command line
         shell: pwsh
         run: |

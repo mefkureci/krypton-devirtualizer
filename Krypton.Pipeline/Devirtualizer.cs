@@ -241,6 +241,18 @@ namespace Krypton.Pipeline
                 new HiddenCallRecovery().Run(Ctx);
             }
 
+            // The opcode solver may already have captured these values; if not, this does.
+            var constantsPath = Ctx.Options.GetCapturePath("opcode-truth-fields.json");
+            if (restoredNecrobitBodies > 0 &&
+                RunnerInvoker.Obtain(Ctx, "--dump-fields", constantsPath, "Constants"))
+            {
+                var inlinedConstants = ProtectionDetachment.InlineConstants(
+                    Ctx.Module, ReadRuntimeFieldValues(constantsPath));
+                Ctx.RecoveredItemCount += inlinedConstants;
+                Ctx.Options.Logger.Success(
+                    $"Replaced {inlinedConstants} number(s) from the protection's VM with their values.");
+            }
+
             var methodsToPatch = Ctx.VirtualizedMethods
                 .Where(q => q.Parent != null && q.RecompiledBody != null)
                 .ToList();
@@ -293,6 +305,19 @@ namespace Krypton.Pipeline
                     {
                         Ctx.Options.Logger.Warning(
                             $"Sanitized {patchedHashtableCtors} Hashtable(Int32) constructor call(s) to avoid invalid negative capacities.");
+                    }
+                }
+
+                if (GetStabilizerToggle(
+                        "KRYPTON_ENABLE_SELF_DESTRUCT_REMOVAL",
+                        defaultEnabled: true,
+                        disableVariableName: "KRYPTON_DISABLE_SELF_DESTRUCT_REMOVAL"))
+                {
+                    foreach (var method in ProtectionDetachment.RemoveSelfDestruct(Ctx.Module))
+                    {
+                        Ctx.Options.Logger.Warning(
+                            $"Emptied {method.FullName}: it ended the process when it found an analysis tool or a VM. " +
+                            "KRYPTON_DISABLE_SELF_DESTRUCT_REMOVAL=1 keeps it.");
                     }
                 }
 
@@ -2289,7 +2314,8 @@ namespace Krypton.Pipeline
             if (module == null)
                 return 0;
 
-            var formSnapshots = LoadWinFormsSnapshots();
+            // Loading them can run the target, so only when a constructor needs one.
+            List<WinFormsSnapshot> formSnapshots = null;
             var repaired = 0;
             foreach (var type in module.GetAllTypes())
             {
@@ -2308,6 +2334,7 @@ namespace Krypton.Pipeline
                 if (!TryBuildWindowsFormsControlReferences(module, type.BaseType, out var refs))
                     continue;
 
+                formSnapshots ??= LoadWinFormsSnapshots();
                 if (TryGetWinFormsSnapshot(formSnapshots, type, out var snapshot) &&
                     IsUsableWinFormsSnapshot(snapshot) &&
                     TryRewriteWindowsFormsConstructorFromSnapshot(ctor, type, snapshot, refs))
@@ -3498,7 +3525,7 @@ namespace Krypton.Pipeline
                         }
                         else
                         {
-                            method.CilMethodBody = rebuiltBody;
+                            method.SetBody(rebuiltBody);
                             continue;
                         }
                     }
@@ -3795,10 +3822,6 @@ namespace Krypton.Pipeline
                     return type;
             }
 
-            var separator = fullName.LastIndexOf('.');
-            var ns = separator > 0 ? fullName.Substring(0, separator) : null;
-            var name = separator > 0 ? fullName.Substring(separator + 1) : fullName;
-
             var assemblyName = ReadString(clause, "CatchTypeAssembly");
             IResolutionScope scope = module.CorLibTypeFactory.CorLibScope;
             if (!string.IsNullOrWhiteSpace(assemblyName))
@@ -3813,7 +3836,7 @@ namespace Krypton.Pipeline
                 }
             }
 
-            return new AsmResolver.DotNet.TypeReference(module, scope, ns, name);
+            return HiddenCallRecovery.BuildTypeReference(module, fullName, _ => scope);
         }
 
         private bool TryReplaceMethodInstructionsFromRawCil(
@@ -3862,7 +3885,7 @@ namespace Krypton.Pipeline
                 body.VerifyLabelsOnBuild = false;
                 body.BuildFlags &= ~(CilMethodBodyBuildFlags.VerifyLabels |
                                      CilMethodBodyBuildFlags.FullValidation);
-                method.CilMethodBody = body;
+                method.SetBody(body);
                 return true;
             }
             catch (Exception ex)
@@ -3882,7 +3905,8 @@ namespace Krypton.Pipeline
             IList<CilInstruction> instructions,
             JsonElement entry)
         {
-            if (entry.ValueKind != JsonValueKind.Object)
+            // Without the shape in the capture, the file's own header is the best there is.
+            if (entry.ValueKind != JsonValueKind.Object || !entry.TryGetProperty("LocalSignatureToken", out _))
                 return;
 
             body.InitializeLocals = entry.TryGetProperty("InitLocals", out var initLocals) &&

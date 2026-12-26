@@ -691,3 +691,16 @@ Ayrıntı: `docs/tutorials/cozebildigini-coz.md`.
 **Ölçüm (statik, Mono kütüphaneleriyle, NET_Reactor_Unpack_Me):** cil sorunu 59964+ → 3218, süre 5 dk → 1,5 dk.
 8 metot: 5 çözüldü, 1 tahminli (`Sub`), 2 çözülemedi (ikisi de Reactor'ın kendi kodu).
 **ÖLÇÜLMEDİ:** `--allow-execution` ile koşu; korumalı bırakılan metodun yeni dosyada çalışması; ikinci bir örnek.
+
+## 2026-12-26 (3) — Çalışan çıktı
+
+Ayrıntı: `docs/tutorials/calisan-cikti.md`. Tek adım: `Krypton-Calistir.cmd`.
+- NecroBit geri koyma AsmResolver 6'ya geçişten beri hiç çalışmıyordu; `SetBody` ile düzeldi. Yağlı başlık (+12),
+  yerel değişkenler ve `try/catch` de yakalanıyor.
+- Korumanın VM'inden okunan sayılar sabit olarak yazılıyor (`InlineConstants`).
+- Yeniden adlandırma sanal metotların ezme bağını koparıyordu; bu, statik modu da etkiliyordu.
+- Form görüntüsü yalnız kurucusu boş bir form varsa alınıyor, hedef boş yere bir kez daha çalıştırılmıyor.
+
+**Ölçüm (laboratuvar, Windows dışında elde edilen yakalamalarla, NET_Reactor_Unpack_Me):** 689 gövde, 1244 gizli
+çağrı, 52 metin, 93 sayı. CoreCLR'da geçersiz metot 0. Pencere açıldı, düğme çalıştı.
+**ÖLÇÜLMEDİ:** bu örneğin Windows'ta gerçek Runner ile yakalanması; .NET Framework'te açılışı; ikinci bir korumalı örnek.

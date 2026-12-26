@@ -2375,8 +2375,33 @@ namespace Krypton.Pipeline.Stages
             return false;
         }
 
-        private static void RenameObfuscatedMembers(DevirtualizationCtx ctx, ModuleDefinition module)
+        internal static void RenameObfuscatedMembers(DevirtualizationCtx ctx, ModuleDefinition module)
         {
+            // An override is tied to its base method by name alone. Virtual methods that had the
+            // same name therefore get the same new name, or their types don't load anymore.
+            var virtualNames = new Dictionary<string, string>(StringComparer.Ordinal);
+            var methodNames = new HashSet<string>(
+                module.GetAllTypes().SelectMany(t => t.Methods).Select(m => m.Name?.ToString() ?? string.Empty),
+                StringComparer.Ordinal);
+
+            // References to members of this module's own generic types repeat the member's name.
+            var ownReferences = new List<(MemberReference Reference, IMemberDefinition Definition)>();
+            foreach (var reference in module.GetImportedMemberReferences())
+            {
+                try
+                {
+                    var definition = reference.IsField
+                        ? (IMemberDefinition) ((IFieldDescriptor) reference).Resolve()
+                        : ((IMethodDescriptor) reference).Resolve();
+                    if (definition != null && ReferenceEquals(definition.DeclaringType?.DeclaringModule, module))
+                        ownReferences.Add((reference, definition));
+                }
+                catch
+                {
+                    // It belongs to a library that isn't here, so nothing of it is renamed.
+                }
+            }
+
             var typeIndex = 0;
             var methodIndex = 0;
             var fieldIndex = 0;
@@ -2416,13 +2441,37 @@ namespace Krypton.Pipeline.Stages
                 {
                     if (method.IsConstructor || (method.IsStatic && method.Name == ".cctor"))
                         continue;
-                    if (IsObfuscatedName(method.Name))
+                    if (!IsObfuscatedName(method.Name))
+                        continue;
+
+                    if (method.IsVirtual)
+                    {
+                        // A readable name, however short, may implement something outside this
+                        // module ("Add", "Run"), and that can't be renamed along with it.
+                        string oldName = method.Name;
+                        if (oldName.All(c => c <= 0x7F))
+                            continue;
+                        if (!virtualNames.TryGetValue(oldName, out var newName))
+                        {
+                            do
+                                newName = $"method_{++methodIndex}";
+                            while (methodNames.Contains(newName));
+                            virtualNames.Add(oldName, newName);
+                        }
+
+                        method.Name = newName;
+                    }
+                    else
                     {
                         method.Name = MakeUniqueMethodName(type, $"method_{++methodIndex}");
-                        renamed++;
                     }
+
+                    renamed++;
                 }
             }
+
+            foreach (var (reference, definition) in ownReferences)
+                reference.Name = definition.Name;
 
             ctx.CleanedItemCount += renamed;
             if (renamed > 0)
@@ -3308,7 +3357,7 @@ namespace Krypton.Pipeline.Stages
             target.DeclaringType.Methods.Add(helper);
 
             // Move body to helper.
-            helper.CilMethodBody = oldBody;
+            helper.SetBody(oldBody);
             var vmMethod = ctx?.VirtualizedMethods?.FirstOrDefault(q => ReferenceEquals(q?.Parent, target));
 
             // Relax stack-validation flags on the big body so AsmResolver can write it

@@ -289,6 +289,9 @@ namespace Krypton.Runner
                 object owner = null;
                 if (!field.IsStatic)
                 {
+                    // Throws if the type's initializer failed. The object can exist even then, with
+                    // zeros that would pass for real values.
+                    RuntimeHelpers.RunClassConstructor(field.DeclaringType.TypeHandle);
                     owner = TryGetSingletonInstance(field.DeclaringType);
                     if (owner == null)
                     {

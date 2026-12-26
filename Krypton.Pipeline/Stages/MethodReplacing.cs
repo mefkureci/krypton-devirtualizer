@@ -200,7 +200,6 @@ namespace Krypton.Pipeline.Stages
                     ShouldPreferOriginalDispatcherWrapper(method, dnlibIssueCount, cilIssueCount))
                 {
                     method.RecompiledBody = method.Parent.CilMethodBody;
-                    method.Parent.CilMethodBody = method.RecompiledBody;
                     Ctx.Options.Logger.Info(
                         $"Kept original dispatcher-wrapper body for {method.Parent.FullName} because recompiled variant is high-risk for decompilation/runtime.");
                     replaced++;

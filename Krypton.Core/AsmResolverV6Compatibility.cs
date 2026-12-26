@@ -55,6 +55,16 @@ namespace AsmResolver.DotNet
             return descriptor?.TryGetIsValueType(GetRuntimeContext(descriptor)) ?? false;
         }
 
+        // AsmResolver 6 throws if the body already belongs to a method, even to this one.
+        public static void SetBody(this MethodDefinition method, Code.Cil.CilMethodBody body)
+        {
+            if (ReferenceEquals(method.CilMethodBody, body))
+                return;
+            if (body?.Owner != null)
+                body.Owner.CilMethodBody = null;
+            method.CilMethodBody = body;
+        }
+
         private static RuntimeContext GetRuntimeContext(IMemberDescriptor descriptor)
         {
             return (descriptor as IModuleProvider)?.ContextModule?.RuntimeContext;

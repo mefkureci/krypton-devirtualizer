@@ -558,24 +558,8 @@ namespace Krypton.Pipeline.Stages
         {
             try
             {
-                var scope     = ResolveScope(callee, callee.DeclaringType, module);
-                var ns        = GetNamespace(callee.DeclaringType);
-                var typeName  = GetTypeName(callee.DeclaringType);
-
-                ITypeDefOrRef typeRef = new TypeReference(module, scope, ns, typeName);
-
-                // Handle nested types (e.g. "System.Windows.Forms.Control/ControlCollection")
-                // In AsmResolver 5.x, TypeReference implements IResolutionScope, so nested type
-                // references are built by passing the outer TypeReference as the scope.
-                if (callee.DeclaringType.Contains("/"))
-                {
-                    var parts = callee.DeclaringType.Split('/');
-                    var outerScope = ResolveScope(callee, parts[0], module);
-                    var current = new TypeReference(module, outerScope, GetNamespace(parts[0]), GetTypeName(parts[0]));
-                    for (int p = 1; p < parts.Length; p++)
-                        current = new TypeReference(module, current, string.Empty, parts[p]);
-                    typeRef = current;
-                }
+                ITypeDefOrRef typeRef = BuildTypeReference(
+                    module, callee.DeclaringType, outer => ResolveScope(callee, outer, module));
 
                 var methodSig = BuildMethodSignature(callee, module);
                 if (methodSig == null) return null;
@@ -859,12 +843,8 @@ namespace Krypton.Pipeline.Stages
                 return new TypeDefOrRefSignature(existingRef, existingRef.IsValueTypeOrDefault());
 
             // Build a new TypeReference
-            var scope  = FindOrAddAssemblyRef(fullName, module);
-            var ns     = GetNamespace(fullName);
-            var name   = GetTypeName(fullName);
             bool isValueType = IsKnownValueType(fullName);
-
-            var typeRef = new TypeReference(module, scope, ns, name);
+            var typeRef = BuildTypeReference(module, fullName, outer => FindOrAddAssemblyRef(outer, module));
             return new TypeDefOrRefSignature(typeRef, isValueType);
         }
 
@@ -896,19 +876,20 @@ namespace Krypton.Pipeline.Stages
                 return existingRefs[0];
             }
 
-            if (fullName.Contains("+"))
-            {
-                var parts = fullName.Split('+');
-                var outerScope = FindOrAddAssemblyRef(parts[0], module);
-                TypeReference current = new TypeReference(
-                    module, outerScope, GetNamespace(parts[0]), GetTypeName(parts[0]));
-                for (int p = 1; p < parts.Length; p++)
-                    current = new TypeReference(module, current, string.Empty, parts[p]);
-                return current;
-            }
+            return BuildTypeReference(module, fullName, outer => FindOrAddAssemblyRef(outer, module));
+        }
 
-            var scope = FindOrAddAssemblyRef(fullName, module);
-            return new TypeReference(module, scope, GetNamespace(fullName), GetTypeName(fullName));
+        // The runner writes nested types the way reflection does ("Outer+Inner"), older
+        // captures as "Outer/Inner". Each level is a reference of its own, scoped to the outer one.
+        internal static TypeReference BuildTypeReference(
+            ModuleDefinition module, string fullName, Func<string, IResolutionScope> scopeOfOuter)
+        {
+            var parts = fullName.Split('+', '/');
+            var current = new TypeReference(
+                module, scopeOfOuter(parts[0]), GetNamespace(parts[0]), GetTypeName(parts[0]));
+            for (var i = 1; i < parts.Length; i++)
+                current = new TypeReference(module, current, string.Empty, parts[i]);
+            return current;
         }
 
         // The assembly recorded at capture time is authoritative; the namespace table

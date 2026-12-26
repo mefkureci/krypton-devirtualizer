@@ -96,6 +96,19 @@ The sample test is reported as skipped when no sample is found. Put one in the r
 set `KRYPTON_SAMPLES` to its folder. Its runtime checks also need `KRYPTON_ALLOW_EXECUTION=1`.
 
 ## Run
+
+### One step: an output that runs (Windows)
+Drop the protected file on **`Krypton-Calistir.cmd`** in the repository folder. It builds Krypton if needed, asks for
+your consent because the target's code will be run, writes everything to a new folder next to the target, then
+starts the output and says whether it runs, exits or crashes. The same from a terminal:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\krypton-calistir.ps1 -Target <input-assembly.exe>
+```
+
+Exit codes: `0` the output started, `1` error or no consent, `3` the output doesn't start or crashes.
+
+### Command line
 ```powershell
 dotnet .\Krypton\bin\Release\net8.0\Krypton.dll <input-assembly.exe> --no-pause
 ```
@@ -219,6 +232,8 @@ resolution, and keyed-string evaluation. Two diagnostic modes worth knowing abou
 - `--standalone-check <exe>` - loads the assembly, runs every type initializer, and
   JIT-prepares every method; reports failures grouped by exception kind. This is the core
   regression harness used to compare a devirtualized output against its original baseline.
+- `--necrobit-dump <exe> <out.json>` - what the pipeline uses: the code of every stubbed method, from the
+  protector's in-memory table or written over the stub, with locals, exception handlers and stack size.
 - `--necrobit-body-dump-all <exe> <out.json>` - classifies every method by on-disk body shape,
   then captures the real materialized body for every detected stub in one deterministic,
   resumable pass (no manual token lists).

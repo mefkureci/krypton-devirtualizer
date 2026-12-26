@@ -67,7 +67,8 @@ namespace Krypton
                     }
                     else if (!opts.AllowExecution)
                     {
-                        logger.Warning("The output is for reading. Steps that need the target's code were skipped, so it may not run.");
+                        logger.Warning("The output is for reading. Steps that need the target's code were skipped, so it may not run. " +
+                                       "For an output that runs, drop the target on Krypton-Calistir.cmd or use --allow-execution.");
                     }
                 }
             }

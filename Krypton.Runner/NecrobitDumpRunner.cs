@@ -32,6 +32,8 @@ namespace Krypton.Runner
                 var hInstance = GetModuleBase(assembly);
                 var methodsByRva = BuildMethodsByRva(targetPath);
                 var rows = DumpHashtableBodies(assembly, hInstance, methodsByRva);
+                AddBodiesWrittenInPlace(assembly, methodsByRva.Values, rows);
+                AddShapes(assembly, rows);
 
                 var result = new NecrobitDumpResult
                 {
@@ -131,7 +133,8 @@ namespace Krypton.Runner
                         {
                             Token = method.MDToken.ToUInt32(),
                             FullName = method.FullName,
-                            Rva = rva
+                            Rva = rva,
+                            StubSize = GetStubSize(method)
                         });
                     }
                 }
@@ -210,11 +213,15 @@ namespace Krypton.Runner
 
         private static IEnumerable<uint> GetRvaCandidates(long key, long hInstance)
         {
+            // The key is the address of the code, which follows a header of 1 byte (tiny) or
+            // 12 bytes (fat: more than 8 stack slots, locals or exception handlers).
             var candidates = new[]
             {
                 key - hInstance - 1,
+                key - hInstance - 12,
                 key - hInstance,
                 key - 1,
+                key - 12,
                 key
             };
 
@@ -228,6 +235,106 @@ namespace Krypton.Runner
                 if (seen.Add(rva))
                     yield return rva;
             }
+        }
+
+        // Some versions don't keep a table but write the code over the stub in memory.
+        private static void AddBodiesWrittenInPlace(
+            Assembly assembly, IEnumerable<NecrobitMethodInfo> methods, List<NecrobitMethodBodyEntry> rows)
+        {
+            var known = new HashSet<string>(rows.Select(r => r.Token));
+            foreach (var method in methods)
+            {
+                if (method.StubSize == 0 || known.Contains(TokenText(method.Token)))
+                    continue;
+
+                var code = GetBody(assembly, method.Token)?.GetILAsByteArray();
+                if (code == null || code.Length == 0 || code.Length == method.StubSize)
+                    continue;
+
+                rows.Add(new NecrobitMethodBodyEntry
+                {
+                    Token = TokenText(method.Token),
+                    Method = method.FullName,
+                    Rva = "0x" + method.Rva.ToString("X8", CultureInfo.InvariantCulture),
+                    SourceField = "<memory>",
+                    Length = code.Length,
+                    Sha256 = Sha256(code),
+                    Base64 = Convert.ToBase64String(code)
+                });
+            }
+        }
+
+        // The table has the code only. The locals and exception handlers are in the header,
+        // which the protection corrects in memory, so the file doesn't have them either.
+        private static void AddShapes(Assembly assembly, IEnumerable<NecrobitMethodBodyEntry> rows)
+        {
+            foreach (var row in rows)
+            {
+                var body = GetBody(assembly, uint.Parse(row.Token.Substring(2), NumberStyles.HexNumber));
+                if (body == null)
+                    continue;
+
+                row.MaxStackSize = body.MaxStackSize;
+                row.InitLocals = body.InitLocals;
+                row.LocalSignatureToken = TokenText((uint)body.LocalSignatureMetadataToken);
+                row.Eh = new List<NecrobitClause>();
+                foreach (var clause in body.ExceptionHandlingClauses)
+                {
+                    var entry = new NecrobitClause
+                    {
+                        Flags = clause.Flags.ToString(),
+                        TryOffset = clause.TryOffset,
+                        TryLength = clause.TryLength,
+                        HandlerOffset = clause.HandlerOffset,
+                        HandlerLength = clause.HandlerLength
+                    };
+                    if (clause.Flags == ExceptionHandlingClauseOptions.Filter)
+                        entry.FilterOffset = clause.FilterOffset;
+                    if (clause.Flags == ExceptionHandlingClauseOptions.Clause)
+                    {
+                        try
+                        {
+                            entry.CatchTypeName = clause.CatchType.FullName;
+                            entry.CatchTypeAssembly = clause.CatchType.Assembly.GetName().Name;
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.Error.WriteLine("[NecroBit] " + row.Token + ": catch type unavailable: " + ex.Message);
+                        }
+                    }
+                    row.Eh.Add(entry);
+                }
+            }
+        }
+
+        private static MethodBody GetBody(Assembly assembly, uint token)
+        {
+            try
+            {
+                return assembly.ManifestModule.ResolveMethod((int)token).GetMethodBody();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("[NecroBit] " + TokenText(token) + ": body unavailable: " + ex.Message);
+                return null;
+            }
+        }
+
+        // A stub does nothing: nop or a constant, then ret. 0 if the method has real code.
+        private static int GetStubSize(MethodDef method)
+        {
+            if (!method.HasBody || method.Body.Instructions.Count == 0 || method.Body.Instructions.Count > 6)
+                return 0;
+            var last = method.Body.Instructions.Count - 1;
+            for (var i = 0; i < last; i++)
+            {
+                var name = method.Body.Instructions[i].OpCode.Name;
+                if (name != "nop" && name != "ldnull" && !name.StartsWith("ldc.", StringComparison.Ordinal))
+                    return 0;
+            }
+            return method.Body.Instructions[last].OpCode.Name == "ret"
+                ? method.Body.Instructions.Sum(i => i.GetSize())
+                : 0;
         }
 
         private static byte[] ExtractByteArray(object value)
@@ -383,6 +490,24 @@ namespace Krypton.Runner
         public int Length { get; set; }
         public string Sha256 { get; set; }
         public string Base64 { get; set; }
+        public int MaxStackSize { get; set; }
+        public bool InitLocals { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string LocalSignatureToken { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public List<NecrobitClause> Eh { get; set; }
+    }
+
+    internal sealed class NecrobitClause
+    {
+        public string Flags { get; set; }
+        public int TryOffset { get; set; }
+        public int TryLength { get; set; }
+        public int HandlerOffset { get; set; }
+        public int HandlerLength { get; set; }
+        public int FilterOffset { get; set; }
+        public string CatchTypeName { get; set; }
+        public string CatchTypeAssembly { get; set; }
     }
 
     internal sealed class NecrobitMethodInfo
@@ -390,5 +515,6 @@ namespace Krypton.Runner
         public uint Token { get; set; }
         public string FullName { get; set; }
         public uint Rva { get; set; }
+        public int StubSize { get; set; }
     }
 }
