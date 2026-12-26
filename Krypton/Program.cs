@@ -156,7 +156,8 @@ namespace Krypton
                     continue;
                 }
 
-                if (string.Equals(arg, "--output", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                if (string.Equals(arg, "--output", StringComparison.OrdinalIgnoreCase) &&
+                    i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
                 {
                     parsed.OutputDirectory = args[++i];
                     continue;
