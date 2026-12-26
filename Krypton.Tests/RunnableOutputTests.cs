@@ -23,8 +23,10 @@ namespace Krypton.Tests
 
         // ldc.i4.s 42; ret
         private static readonly byte[] TinyCode = { 0x1F, 42, 0x2A };
-        // ldc.i4.s 50; stloc.0; ldloc.0; ret
-        private static readonly byte[] FatCode = { 0x1F, 50, 0x0A, 0x06, 0x2A };
+        // ldsfld Single; ldfld Number (7); ldc.i4.s 43; add; stloc.0; ldloc.0; ret
+        private static byte[] LargeCode(uint single, uint number) => new byte[] { 0x7E }
+            .Concat(BitConverter.GetBytes(single)).Append((byte) 0x7B).Concat(BitConverter.GetBytes(number))
+            .Concat(new byte[] { 0x1F, 43, 0x58, 0x0A, 0x06, 0x2A }).ToArray();
 
         private readonly string _directory = Directory.CreateTempSubdirectory("krypton-run-").FullName;
         private readonly List<string> _log = new List<string>();
@@ -58,7 +60,7 @@ namespace Krypton.Tests
                 Token = "0x" + tokens[name].ToString("X8"), Length = code.Length, Base64 = Convert.ToBase64String(code)
             };
             File.WriteAllText(options.GetCapturePath("necrobit-dump.json"), JsonSerializer.Serialize(
-                new { Methods = new[] { Body("Tiny", TinyCode), Body("Large", FatCode) } }));
+                new { Methods = new[] { Body("Tiny", TinyCode), Body("Large", LargeCode(tokens["Single"], tokens["Number"])) } }));
             File.WriteAllText(options.GetCapturePath("opcode-truth-fields.json"), JsonSerializer.Serialize(
                 new { Fields = new[] { new { Token = "0x" + tokens["Number"].ToString("X8"), Value = "7" } } }));
 
@@ -77,6 +79,12 @@ namespace Krypton.Tests
 
             var values = new Dictionary<uint, int> { [tokens["Number"]] = 7 };
             Assert.Equal(0, ProtectionDetachment.InlineConstants(module, values));
+            main[2].ReplaceWithNop();
+            main.Insert(3, CilOpCodes.Pop);
+            main[0].ReplaceWithNop();
+            main[1].ReplaceWith(CilOpCodes.Ldsfld, number.DeclaringType.Fields.Single(f => f.IsStatic));
+            main[2].ReplaceWith(CilOpCodes.Ldfld, number);
+            Assert.Equal(1, ProtectionDetachment.InlineConstants(module, values));
         }
 
         [Fact]
@@ -143,10 +151,9 @@ namespace Krypton.Tests
                 module.GetAllTypes().SelectMany(t => t.Methods).Single(m => m.Name == name);
 
             Assert.True(TinyCode.Length == Size(Find("Tiny")), log);
-            Assert.True(FatCode.Length == Size(Find("Large")), log);
+            Assert.True(Find("Large").CilMethodBody.Instructions.Any(i => i.IsLdcI4() && i.GetLdcI4Constant() == 7), log);
             Assert.Single(Find("Large").CilMethodBody.LocalVariables);
-            Assert.DoesNotContain(module.ManagedEntryPointMethod.CilMethodBody.Instructions,
-                i => i.OpCode.Code == CilCode.Ldfld);
+            Assert.DoesNotContain(Find("Large").CilMethodBody.Instructions, i => i.OpCode.Code == CilCode.Ldfld);
 
             var overriding = module.GetAllTypes().Single(t => t.Name == "Derived").Methods.Single(m => m.IsVirtual);
             var overridden = module.GetAllTypes().Single(t => t.Name == "Shape").Methods.Single(m => m.IsVirtual);
@@ -190,17 +197,19 @@ namespace Krypton.Tests
         {
             var path = Path.Combine(_directory, "target.exe");
             // The table has addresses, and they are known only once the file is laid out.
-            Write(path, 0, 0);
+            Write(path, 0, 0, new byte[16]);
             var first = ModuleDefinition.FromFile(path);
             var methods = first.GetAllTypes().SelectMany(t => t.Methods).ToList();
             uint Rva(string name) => methods.Single(m => m.Name == name).MethodBody.Address.Rva;
-            Write(path, Rva("Tiny") + 1, Rva("Large") + 12);
+            var fields = first.GetAllTypes().SelectMany(t => t.Fields)
+                .ToDictionary(f => f.Name.ToString(), f => f.MetadataToken.ToUInt32());
+            Write(path, Rva("Tiny") + 1, Rva("Large") + 12, LargeCode(fields["Single"], fields["Number"]));
 
             var final = ModuleDefinition.FromFile(path);
             tokens = final.GetAllTypes().SelectMany(t => t.Methods).Where(m => m.Name == "Tiny" || m.Name == "Large")
                 .ToDictionary(m => m.Name.ToString(), m => m.MetadataToken.ToUInt32());
-            tokens["Number"] = final.GetAllTypes().SelectMany(t => t.Fields).Single(f => f.Name == "Number")
-                .MetadataToken.ToUInt32();
+            tokens["Number"] = fields["Number"];
+            tokens["Single"] = fields["Single"];
 
             var keep = Environment.GetEnvironmentVariable("KRYPTON_TEST_KEEP");
             if (!string.IsNullOrEmpty(keep))
@@ -208,7 +217,7 @@ namespace Krypton.Tests
             return path;
         }
 
-        private static void Write(string path, long tinyOffset, long fatOffset)
+        private static void Write(string path, long tinyOffset, long largeOffset, byte[] largeCode)
         {
             var assembly = new AssemblyDefinition("target", new Version(1, 0, 0, 0));
             var module = new ModuleDefinition("target.exe", KnownCorLibs.MsCorLib_v4_0_0_0);
@@ -297,7 +306,7 @@ namespace Krypton.Tests
             {
                 c.Add(CilOpCodes.Newobj, new MemberReference(hashtable, ".ctor", MethodSignature.CreateInstance(lib.Void)));
                 c.Add(CilOpCodes.Stsfld, table);
-                foreach (var (offset, code) in new[] { (tinyOffset, TinyCode), (fatOffset, FatCode) })
+                foreach (var (offset, code) in new[] { (tinyOffset, TinyCode), (largeOffset, largeCode) })
                 {
                     c.Add(CilOpCodes.Ldsfld, table);
                     c.Add(CilOpCodes.Ldtoken, program);
@@ -327,14 +336,9 @@ namespace Krypton.Tests
                 c.Add(CilOpCodes.Ret);
             }, ctorFlags | MethodAttributes.Static);
 
-            // 42 + 50 + 5 + 3 = 100, and 0 if the number isn't what it was
+            // 42 + 50 + 5 + 3 = 100
             module.ManagedEntryPointMethod = AddMethod(program, "Main", lib.Int32, c =>
             {
-                var wrong = new CilInstruction(CilOpCodes.Ldc_I4_0);
-                c.Add(CilOpCodes.Ldsfld, single);
-                c.Add(CilOpCodes.Ldfld, number);
-                c.Add(CilOpCodes.Ldc_I4_7);
-                c.Add(CilOpCodes.Bne_Un, new CilInstructionLabel(wrong));
                 c.Add(CilOpCodes.Call, tiny);
                 c.Add(CilOpCodes.Call, fat);
                 c.Add(CilOpCodes.Add);
@@ -343,8 +347,6 @@ namespace Krypton.Tests
                 c.Add(CilOpCodes.Add);
                 c.Add(CilOpCodes.Call, genericCall);
                 c.Add(CilOpCodes.Add);
-                c.Add(CilOpCodes.Ret);
-                c.Add(wrong);
                 c.Add(CilOpCodes.Ret);
             });
 
