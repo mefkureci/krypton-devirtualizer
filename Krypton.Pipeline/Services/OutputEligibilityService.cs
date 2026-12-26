@@ -26,7 +26,10 @@ namespace Krypton.Pipeline.Services
                 "1",
                 StringComparison.Ordinal);
 
-            if (ctx.ReplacedMethodCount <= 0)
+            // Without a solved VM method there can still be recovered calls, strings, names or
+            // NecroBit bodies. Whether anything really changed is checked again when writing.
+            var hasOtherChanges = ctx.RecoveredItemCount > 0 || ctx.CleanedItemCount > 0 || ctx.Options.AllowExecution;
+            if (ctx.ReplacedMethodCount <= 0 && !hasOtherChanges)
             {
                 if (!decision.AllowStabilizationOnly)
                 {
@@ -42,22 +45,22 @@ namespace Krypton.Pipeline.Services
                 .Where(q => q.DecodeError != null || q.MethodBody.Instructions.Any(i => !i.IsResolved))
                 .ToList();
             decision.MethodsWithUnknownCount = methodsWithUnknown.Count;
-            var allowPartialOutput = string.Equals(
+            // The report says which methods aren't solved, and those keep the body they had.
+            var allowPartialOutput = !string.Equals(
                 Environment.GetEnvironmentVariable("KRYPTON_ALLOW_PARTIAL_OUTPUT"),
-                "1",
+                "0",
                 StringComparison.Ordinal);
             if (methodsWithUnknown.Count > 0 && !allowPartialOutput)
             {
                 decision.ShouldWriteOutput = false;
                 decision.RemoveStaleOutput = true;
                 decision.SkipReason =
-                    "Strict mode is enabled (default): output write is skipped because unresolved VM opcodes remain. " +
-                    "Set KRYPTON_ALLOW_PARTIAL_OUTPUT=1 to allow partial writes.";
+                    "Unresolved VM opcodes remain and KRYPTON_ALLOW_PARTIAL_OUTPUT=0 forbids partial output.";
                 return decision;
             }
 
             var hasRecompiledBodies = ctx.VirtualizedMethods.Any(q => q.RecompiledBody != null);
-            if (!hasRecompiledBodies && !decision.AllowStabilizationOnly)
+            if (!hasRecompiledBodies && !hasOtherChanges && !decision.AllowStabilizationOnly)
             {
                 decision.ShouldWriteOutput = false;
                 decision.RemoveStaleOutput = true;

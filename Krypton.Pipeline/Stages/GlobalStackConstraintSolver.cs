@@ -621,7 +621,7 @@ namespace Krypton.Pipeline.Stages
 
         // Endfinally must sit in a finally or fault handler, rethrow in a catch or
         // filter handler, and leave in a protected region or a catch-like handler.
-        private static bool IsHandlerContextValid(VMMethod method, VMOpCode opcode, int index)
+        internal static bool IsHandlerContextValid(VMMethod method, VMOpCode opcode, int index)
         {
             if (opcode != VMOpCode.EndFinally && opcode != VMOpCode.Rethrow && opcode != VMOpCode.Leave)
                 return true;

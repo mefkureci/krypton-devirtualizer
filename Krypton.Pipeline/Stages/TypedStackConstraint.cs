@@ -291,7 +291,9 @@ namespace Krypton.Pipeline.Stages
 
         private static StackTypeKind RefineDescriptor(ITypeDescriptor descriptor)
         {
-            if (descriptor == null)
+            // Object is also what the disassembler records for a local whose type it can't read,
+            // so it says nothing here. ClassifyDescriptor knows that, Refine below doesn't.
+            if (descriptor == null || descriptor.FullName == "System.Object")
                 return StackTypeKind.Unknown;
             var kind = TypeConstraintAnchoring.ClassifyDescriptor(descriptor);
             if (kind != StackTypeKind.Unknown)

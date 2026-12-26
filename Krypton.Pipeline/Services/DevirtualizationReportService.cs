@@ -28,7 +28,9 @@ namespace Krypton.Pipeline.Services
             sb.AppendLine($"Input: {ctx.Options.FilePath}");
             sb.AppendLine($"Input SHA-256: {ctx.Options.InputSha256}");
             sb.AppendLine($"Target code executed: {(ctx.Options.AllowExecution ? "yes" : "no")}");
-            sb.AppendLine($"Methods: {ctx.VirtualizedMethods.Count}");
+            sb.AppendLine($"Methods: {FormatSummary(ctx)}");
+            foreach (var method in ctx.VirtualizedMethods)
+                sb.AppendLine($"  [{DescribeStatus(method)}] {method.Parent?.FullName ?? "<unresolved method>"} (MethodKey {method.MethodKey})");
             sb.AppendLine();
 
             foreach (var method in ctx.VirtualizedMethods)
@@ -61,6 +63,7 @@ namespace Krypton.Pipeline.Services
                             $"  EH[{i}] try:[{eh.TryStart},{eh.TryEnd}] handler:[{eh.HandlerStart},{eh.HandlerEnd}] type:{eh.EHType}{extra}");
                     }
                 }
+                sb.AppendLine($"Status: {DescribeStatus(method)}{(method.StatusReason == null ? "" : " - " + method.StatusReason)}");
                 sb.AppendLine($"Instructions: {total} | Mapped: {mapped} | Unknown: {total - mapped}");
                 if (method.DecodeError != null)
                     sb.AppendLine($"DECODE FAILED: {method.DecodeError}");
@@ -105,6 +108,38 @@ namespace Krypton.Pipeline.Services
 
             File.WriteAllText(reportPath, sb.ToString());
             return reportPath;
+        }
+
+        public static void LogSummary(DevirtualizationCtx ctx)
+        {
+            ctx.Options.Logger.Success($"VM methods: {FormatSummary(ctx)}");
+            foreach (var method in ctx.VirtualizedMethods.Where(m => m.Status != VMMethodStatus.Solved))
+            {
+                ctx.Options.Logger.Warning(
+                    $"  [{DescribeStatus(method)}] {method.Parent?.FullName ?? "MethodKey " + method.MethodKey}: {method.StatusReason}");
+            }
+        }
+
+        internal static string FormatSummary(DevirtualizationCtx ctx)
+        {
+            int Count(VMMethodStatus status) => ctx.VirtualizedMethods.Count(m => m.Status == status);
+            return $"{ctx.VirtualizedMethods.Count} total, {Count(VMMethodStatus.Solved)} solved, " +
+                   $"{Count(VMMethodStatus.Guessed)} solved with a guess, {Count(VMMethodStatus.Unsolved)} not solved";
+        }
+
+        private static string DescribeStatus(VMMethod method)
+        {
+            switch (method.Status)
+            {
+                case VMMethodStatus.Solved:
+                    return "solved";
+                case VMMethodStatus.Guessed:
+                    return "guess";
+                default:
+                    return method.KeepsProtectedBody ? "not solved, still protected"
+                        : method.RecompiledBody != null ? "not solved, for reading only"
+                        : "not solved, no code";
+            }
         }
     }
 }

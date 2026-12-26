@@ -42,6 +42,10 @@ namespace Krypton.Core
         public IDictionary<int, OpcodeMappingConfidence> OpcodeConfidence { get; set; }
         public int ReplacedMethodCount { get; set; }
 
+        // Bytes that have other values which fit as well (byte -> those values).
+        public IDictionary<int, IReadOnlyList<VMOpCode>> OpcodeAlternatives { get; } =
+            new Dictionary<int, IReadOnlyList<VMOpCode>>();
+
         // Hidden calls, strings and resources recovered outside the VM pipeline.
         public int RecoveredItemCount { get; set; }
 

@@ -16,6 +16,7 @@ namespace Krypton.Pipeline.Stages
         {
             var replaced = 0;
             var replacedWithIssues = 0;
+            var keptProtected = 0;
             var skippedByPolicy = 0;
             var skippedBySemanticGate = 0;
             var skippedByIlSafetyGate = 0;
@@ -76,10 +77,15 @@ namespace Krypton.Pipeline.Stages
                 Environment.GetEnvironmentVariable("KRYPTON_DISABLE_SEMANTIC_REPLACEMENT_GATE"),
                 "1",
                 StringComparison.Ordinal);
+            MethodVerdict.FindAlternatives(Ctx);
             foreach (var method in Ctx.VirtualizedMethods)
             {
                 if (method.Parent == null || method.RecompiledBody == null)
+                {
+                    MethodVerdict.Decide(Ctx, method);
+                    method.KeepsProtectedBody = MethodVerdict.HasUsableBody(method.Parent);
                     continue;
+                }
                 if (disableAllReplacement)
                 {
                     skippedByGlobalDisable++;
@@ -154,6 +160,18 @@ namespace Krypton.Pipeline.Stages
                     }
                 }
 
+                MethodVerdict.Decide(Ctx, method);
+                if (method.Status == VMMethodStatus.Unsolved && !forceReplaceCurrent &&
+                    MethodVerdict.HasUsableBody(method.Parent))
+                {
+                    keptProtected++;
+                    Ctx.Options.Logger.Warning(
+                        $"Kept the protected body of {method.Parent.FullName}: {method.StatusReason}.");
+                    method.KeepsProtectedBody = true;
+                    method.RecompiledBody = null;
+                    continue;
+                }
+
                 if ((cilIssueCount > maxCilIssues || dnlibIssueCount > maxDnlibIssues) && !forceReplaceCurrent)
                 {
                     skippedByIlSafetyGate++;
@@ -218,18 +236,20 @@ namespace Krypton.Pipeline.Stages
 
                 method.Parent.CilMethodBody = method.RecompiledBody;
                 Ctx.Options.Logger.Info($"Replaced method body: {method.Parent.FullName}");
-                if (cilIssueCount > 0 || dnlibIssueCount > 0)
+                if (method.Status == VMMethodStatus.Unsolved)
                 {
                     replacedWithIssues++;
                     Ctx.Options.Logger.Warning(
-                        $"  that body has stack problems and may not run (cil issues={cilIssueCount}, dnlib issues={dnlibIssueCount}).");
+                        $"  that body is only for reading, it won't run: {method.StatusReason}.");
                 }
                 replaced++;
             }
 
             Ctx.Options.Logger.Info($"Method bodies replaced: {replaced}");
             if (replacedWithIssues > 0)
-                Ctx.Options.Logger.Warning($"Method bodies replaced despite stack problems: {replacedWithIssues}");
+                Ctx.Options.Logger.Warning($"Method bodies that are only for reading: {replacedWithIssues}");
+            if (keptProtected > 0)
+                Ctx.Options.Logger.Warning($"Method bodies left protected: {keptProtected}");
             Ctx.ReplacedMethodCount = replaced;
             if (skippedByPolicy > 0)
                 Ctx.Options.Logger.Info($"Method bodies skipped by replacement policy: {skippedByPolicy}");

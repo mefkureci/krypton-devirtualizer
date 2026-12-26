@@ -63,8 +63,19 @@ namespace Krypton.Pipeline.Stages
             // pushed -- so nothing is changed on this evidence alone.
             var suspect = mapping.Keys
                 .Where(b => b >= 0 && b < ctx.Parser.Operands.Length)
+                .Where(b => !IsAnchored(ctx, b))
                 .Where(b => IsRefutedAtByte(ctx, mapping, b, mapping[b]))
                 .ToHashSet();
+
+            // Endfinally, rethrow or leave outside its region is wrong whatever the stack holds.
+            var misplaced = mapping.Keys
+                .Where(b => b >= 0 && b < ctx.Parser.Operands.Length && !IsAnchored(ctx, b))
+                .Where(b => ctx.VirtualizedMethods.Any(m => m?.MethodBody?.Instructions != null &&
+                    m.MethodBody.Instructions.Where((instruction, index) =>
+                        instruction?.VmByte == b &&
+                        !GlobalStackConstraintSolver.IsHandlerContextValid(m, mapping[b], index)).Any()))
+                .ToHashSet();
+            suspect.UnionWith(misplaced);
 
             if (suspect.Count == 0)
                 return 0;
@@ -155,7 +166,8 @@ namespace Krypton.Pipeline.Stages
                 // they would silently compute something else. Keep the shape, let the
                 // types decide inside it.
                 var sameShape = pair.Value
-                    .Where(candidate => HasSameStackShape(candidate, mapping[vmByte]))
+                    // A misplaced opcode was picked to end the walk early, so its shape means nothing.
+                    .Where(candidate => misplaced.Contains(vmByte) || HasSameStackShape(candidate, mapping[vmByte]))
                     .ToList();
 
                 if (!TryPickReplacement(sameShape, out var replacement) ||
@@ -526,7 +538,11 @@ namespace Krypton.Pipeline.Stages
             var cilEvaluationCache = new Dictionary<string, SemanticEvaluationResult>(StringComparer.Ordinal);
             var lowerer = new MethodRecompiling();
             var originalStates = new Dictionary<int, OpcodeMappingSnapshot>();
+            ArrayIdiomAnchoring.ApplyInitializers(ctx);
             var structuralBootstrapChanges = RetuneStructurallyObviousMappings(ctx, originalStates);
+            // What an idiom proves must survive a rollback of the guesses made before it.
+            foreach (var vmByte in ArrayIdiomAnchoring.ApplyLengths(ctx))
+                originalStates.Remove(vmByte);
             var instanceConsumerBootstrapChanges = RetuneInstanceConsumerSourceBytes(ctx, originalStates);
             var initialBaseline = EvaluateMethods(ctx, profile, null);
             var initialCilBaseline = EvaluateCilMethods(ctx, lowerer, cilEvaluationCache);

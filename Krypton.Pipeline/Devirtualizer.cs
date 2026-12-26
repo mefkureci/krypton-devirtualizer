@@ -181,9 +181,11 @@ namespace Krypton.Pipeline
             }
 
             OutputWritten = TryWriteInPlacePatchedAssembly();
+            // Writing can still give a method its protected body back, so the report is written again.
+            DevirtualizationReportService.WriteReport(Ctx, FormatInstruction, GetHandlerSnippet);
+            DevirtualizationReportService.LogSummary(Ctx);
             if (OutputWritten)
             {
-                OutputWritten = true;
                 Ctx.Options.Logger.Success($"Wrote File At {Ctx.Options.OutPath}");
                 return;
             }
@@ -215,9 +217,6 @@ namespace Krypton.Pipeline
 
         private bool TryWriteInPlacePatchedAssembly()
         {
-            var methodsToPatch = Ctx.VirtualizedMethods
-                .Where(q => q.Parent != null && q.RecompiledBody != null)
-                .ToList();
             var allowStabilizationOnlyOutput = GetFeatureToggle(
                 "KRYPTON_ALLOW_STABILIZATION_ONLY_OUTPUT",
                 defaultEnabled: false);
@@ -242,6 +241,9 @@ namespace Krypton.Pipeline
                 new HiddenCallRecovery().Run(Ctx);
             }
 
+            var methodsToPatch = Ctx.VirtualizedMethods
+                .Where(q => q.Parent != null && q.RecompiledBody != null)
+                .ToList();
             if (methodsToPatch.Count == 0 && !allowStabilizationOnlyOutput && restoredNecrobitBodies == 0 &&
                 Ctx.RecoveredItemCount == 0 && Ctx.CleanedItemCount == 0)
                 return false;
@@ -3474,7 +3476,34 @@ namespace Krypton.Pipeline
                     if (rawBody.Length == 0)
                         continue;
 
-                    if (TryReplaceMethodInstructionsFromRawCil(module, method, rawBody, entry))
+                    // For a method of the VM this is the call into the VM, not its code. It's
+                    // only better than a rebuilt body that is known to be wrong.
+                    var vmMethod = Ctx.VirtualizedMethods?.FirstOrDefault(m => m.Parent == method);
+                    if (vmMethod?.RecompiledBody != null &&
+                        vmMethod.Status != Core.Architecture.VMMethodStatus.Unsolved)
+                    {
+                        continue;
+                    }
+
+                    var rebuiltBody = method.CilMethodBody;
+                    if (vmMethod != null)
+                        method.CilMethodBody = new CilMethodBody();
+                    var replaced = TryReplaceMethodInstructionsFromRawCil(module, method, rawBody, entry);
+                    if (vmMethod != null)
+                    {
+                        if (replaced && Krypton.Pipeline.Stages.MethodVerdict.HasUsableBody(method))
+                        {
+                            vmMethod.RecompiledBody = null;
+                            vmMethod.KeepsProtectedBody = true;
+                        }
+                        else
+                        {
+                            method.CilMethodBody = rebuiltBody;
+                            continue;
+                        }
+                    }
+
+                    if (replaced)
                     {
                         restored++;
                         restoredMethods.Add(method);
@@ -7205,6 +7234,17 @@ namespace Krypton.Pipeline
             result.RuntimeTypes = runtimeTypes.Count;
             if (runtimeTypes.Count == 0)
                 return result;
+
+            // A protected method finds the runtime through delegates and reflection, which the
+            // walk below can't follow, so nothing of it can be called unused.
+            var stillProtected = (Ctx.VirtualizedMethods ?? Array.Empty<Core.Architecture.VMMethod>())
+                .Count(m => m.KeepsProtectedBody && m.Parent != null && !runtimeTypes.Contains(m.Parent.DeclaringType));
+            if (stillProtected > 0)
+            {
+                Ctx.Options.Logger.Info(
+                    $"Kept the NET Reactor runtime: {stillProtected} method(s) are still protected and need it.");
+                return result;
+            }
 
             var reachable = BuildReachableMethodSet(module, allTypes, allMethods, runtimeTypes);
             result.ReachableMethods = reachable.Count;

@@ -146,6 +146,17 @@ For `sample.exe`:
 - patched output: `sample-Devirtualized.exe`
 - report: `sample-Devirtualized-report.txt`
 
+What can be solved is solved, and one method that can't be doesn't cost the others their output. The log
+and the report say what each VM method is:
+
+| Status | In the output |
+|---|---|
+| solved | The rebuilt code |
+| guess | The rebuilt code. It's valid, but another reading of a VM byte would be too; the report names the byte |
+| not solved, still protected | The body it had, and the NET Reactor runtime stays because the method needs it. Reactor may still notice that the file was changed |
+| not solved, for reading only | The rebuilt code, which won't run. Only if the original body is an empty NecroBit stub |
+| not solved, no code | The empty stub. What is known about it is in the report |
+
 If the input has no VM methods and only the cleanup stage changed something, the output is still
 written, with a warning. It is meant for reading: whatever is still protected stays protected, and
 the file may not run.
@@ -187,7 +198,7 @@ the file may not run.
 - `KRYPTON_RESOURCE_DECRYPT=1` (enables `ResourceDecryption`; off by default)
 
 ### Write / patch behavior
-- `KRYPTON_ALLOW_PARTIAL_OUTPUT=1` (allows writing when some VM opcodes remain unresolved)
+- `KRYPTON_ALLOW_PARTIAL_OUTPUT=0` (no output at all while some VM opcodes are unresolved)
 - `KRYPTON_ALLOW_STABILIZATION_ONLY_OUTPUT=1` (allows output even with zero recompiled methods, applying only stabilization patches)
 - `KRYPTON_USE_INPLACE_PATCH=1` (forces in-place patch mode instead of default rewrite mode)
 - `KRYPTON_STRIP_MALFORMED_ATTRIBUTES=1`

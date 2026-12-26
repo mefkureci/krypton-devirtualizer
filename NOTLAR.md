@@ -678,3 +678,16 @@ Ayrıntı: `docs/tutorials/birlestirme-2026-12-26.md`.
 - Runner'ı başlatan tek yer `RunnerInvoker`; süreci `LimitedProcess` yönetir (2 GB, artık süreçler kapanır).
 - `<dosya>.sha256` damgası kaldırıldı, bağ dosya adındaki hash ile kuruluyor.
 - Başarısız ya da süresi dolan yakalamanın dosyası silinir; yoksa sonraki koşu onu tamamlanmış sanardı.
+
+## 2026-12-26 (2) — Çözebildiğini çöz: dizi kalıpları + metot bazlı karar
+
+Ayrıntı: `docs/tutorials/cozebildigini-coz.md`.
+- `ArrayIdiomAnchoring`: dizi kalıplarını yalnız işlenenlerden tanır, byte'ı çapalar (sonraki tahminler değiştiremez).
+- `TypedStackConstraint`: türü okunamayan yerel `Object` diye kaydediliyor; artık "bilinmiyor" sayılıyor. Eskiden
+  doğru eşlemeleri çürütüyordu, "the fixed anchors alone already contradict" satırlarının çoğu bundandı.
+- Tür onarımı, `finally` dışındaki `endfinally` gibi yeri yanlış komutları da şüpheli sayar.
+- `KRYPTON_ALLOW_PARTIAL_OUTPUT` varsayılanı açık; kapatmak için `0`.
+
+**Ölçüm (statik, Mono kütüphaneleriyle, NET_Reactor_Unpack_Me):** cil sorunu 59964+ → 3218, süre 5 dk → 1,5 dk.
+8 metot: 5 çözüldü, 1 tahminli (`Sub`), 2 çözülemedi (ikisi de Reactor'ın kendi kodu).
+**ÖLÇÜLMEDİ:** `--allow-execution` ile koşu; korumalı bırakılan metodun yeni dosyada çalışması; ikinci bir örnek.

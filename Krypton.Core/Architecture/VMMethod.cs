@@ -4,6 +4,13 @@ using AsmResolver.DotNet.Code.Cil;
 
 namespace Krypton.Core.Architecture
 {
+    public enum VMMethodStatus
+    {
+        Unsolved, // the rebuilt code is known to be wrong or incomplete
+        Guessed, // valid, but another reading of some byte would be valid too
+        Solved
+    }
+
     public class VMMethod
     {
         public VMMethod(int methodKey)
@@ -23,6 +30,12 @@ namespace Krypton.Core.Architecture
         // Stack problems found in the recompiled body, or null when it was not checked.
         public int? CilIssueCount { get; set; }
         public int? DnlibIssueCount { get; set; }
+
+        public VMMethodStatus Status { get; set; } = VMMethodStatus.Unsolved;
+        public string StatusReason { get; set; }
+
+        // The method still has the body that the protection runs, not the rebuilt one.
+        public bool KeepsProtectedBody { get; set; }
     }
 
     public class VMBody
