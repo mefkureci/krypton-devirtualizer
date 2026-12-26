@@ -2,14 +2,17 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Krypton.Core;
 
 namespace Krypton.Pipeline
 {
-    // Krypton.Runner is a separate net48 process: it loads the protected assembly and
-    // reports what the protection computes at runtime. Both the devirtualizer and the
-    // opcode mapper need it, so the launch logic lives here rather than in either one.
+    // Krypton.Runner is a separate net48 process: it loads the protected assembly, runs
+    // its code and reports what the protection computes at runtime. Every stage that
+    // needs it goes through Invoke, so this is the only place that can start the target.
     internal static class RunnerInvoker
     {
+        private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
+
         public static string FindExecutable()
         {
             var baseDir = AppContext.BaseDirectory;
@@ -24,15 +27,31 @@ namespace Krypton.Pipeline
             return candidates.Select(Path.GetFullPath).FirstOrDefault(File.Exists);
         }
 
+        // mode is null for the default mode (dump of the dynamic methods)
         public static bool Invoke(
+            DevirtualizationOptions options,
             string mode,
-            string targetPath,
             string outputPath,
             string logPrefix,
             Action<string> info,
             Action<string> warn,
             string[] extraArgs = null)
         {
+            if (!options.AllowExecution)
+            {
+                // The file name contains the hash of the input, so it's from this input.
+                // With extra arguments it could be the answer to another question.
+                if (extraArgs == null && File.Exists(outputPath))
+                {
+                    options.Logger.Info($"[{logPrefix}] Using the earlier capture {outputPath}");
+                    return true;
+                }
+
+                options.Logger.Warning(
+                    $"[{logPrefix}] Skipped: it runs the target's code. Use --allow-execution in an isolated VM to enable it.");
+                return false;
+            }
+
             var runnerPath = FindExecutable();
             if (runnerPath == null)
             {
@@ -42,48 +61,36 @@ namespace Krypton.Pipeline
 
             try
             {
-                var args = new List<string> { mode, targetPath, outputPath };
+                // A file from an earlier run must not be taken for the result of this one
+                File.Delete(outputPath);
+
+                var args = new List<string>();
+                if (mode != null)
+                    args.Add(mode);
+                args.Add(options.FilePath);
+                args.Add(outputPath);
                 if (extraArgs != null)
                     args.AddRange(extraArgs);
 
-                var psi = new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = runnerPath,
-                    Arguments = string.Join(" ", args.Select(QuoteArgument)),
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                };
+                var result = LimitedProcess.Run(runnerPath, args, Timeout);
 
-                using var proc = System.Diagnostics.Process.Start(psi);
-                if (proc == null)
-                    return false;
-
-                var stdout = proc.StandardOutput.ReadToEnd();
-                var stderr = proc.StandardError.ReadToEnd();
-                proc.WaitForExit(60_000);
-
-                foreach (var line in stdout.Split('\n'))
+                foreach (var line in result.Output.Split('\n'))
                     if (!string.IsNullOrWhiteSpace(line))
                         info?.Invoke($"  [{logPrefix}] {line.TrimEnd()}");
-                foreach (var line in stderr.Split('\n'))
+                foreach (var line in result.Error.Split('\n'))
                     if (!string.IsNullOrWhiteSpace(line))
                         warn?.Invoke($"  [{logPrefix}/err] {line.TrimEnd()}");
 
-                return proc.ExitCode == 0 && File.Exists(outputPath);
+                if (result.TimedOut)
+                    options.Logger.Warning($"[{logPrefix}] Runner was killed after {Timeout.TotalSeconds:F0} seconds.");
+
+                return result.ExitCode == 0 && File.Exists(outputPath);
             }
             catch (Exception ex)
             {
                 warn?.Invoke($"[{logPrefix}] Runner invocation failed: {ex.Message}");
                 return false;
             }
-        }
-
-        private static string QuoteArgument(string value)
-        {
-            if (value == null)
-                return "\"\"";
-            return "\"" + value.Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
         }
     }
 }

@@ -945,9 +945,20 @@ namespace Krypton.Runner
                 };
                 using (var p = System.Diagnostics.Process.Start(psi))
                 {
-                    string stdout = p.StandardOutput.ReadToEnd();
-                    string stderr = p.StandardError.ReadToEnd();
-                    p.WaitForExit(15000); // 15 second timeout
+                    // Read both pipes at the same time: if one is full, the child waits forever
+                    var stdoutTask = p.StandardOutput.ReadToEndAsync();
+                    var stderrTask = p.StandardError.ReadToEndAsync();
+                    if (!p.WaitForExit(15000)) // 15 second timeout
+                    {
+                        Console.WriteLine("[Runner] Child snapshot process timed out.");
+                        p.Kill();
+                        return false;
+                    }
+
+                    // Something that the target started can still have the pipes open
+                    System.Threading.Tasks.Task.WaitAll(new System.Threading.Tasks.Task[] { stdoutTask, stderrTask }, 5000);
+                    string stdout = stdoutTask.IsCompleted ? stdoutTask.Result : "";
+                    string stderr = stderrTask.IsCompleted ? stderrTask.Result : "";
 
                     if (!string.IsNullOrWhiteSpace(stdout))
                         foreach (var line in stdout.Split('\n'))

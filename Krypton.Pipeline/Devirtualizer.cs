@@ -102,6 +102,7 @@ namespace Krypton.Pipeline
         public DevirtualizationCtx Ctx { get; set; }
         public List<IStage> Stages { get; set; }
         public bool InventoryOnlyCompleted { get; private set; }
+        public bool OutputWritten { get; private set; }
 
         public void Devirtualize()
         {
@@ -165,6 +166,7 @@ namespace Krypton.Pipeline
 
             if (TryWriteInPlacePatchedAssembly())
             {
+                OutputWritten = true;
                 Ctx.Options.Logger.Success($"Wrote File At {Ctx.Options.OutPath}");
                 return;
             }
@@ -2464,7 +2466,7 @@ namespace Krypton.Pipeline
             if (string.IsNullOrWhiteSpace(originalPath))
                 return results;
 
-            var dumpPath = Path.ChangeExtension(originalPath, null) + "-dynamic-dump.json";
+            var dumpPath = Ctx.Options.GetCapturePath("dynamic-dump.json");
             if (!File.Exists(dumpPath))
                 return results;
 
@@ -2523,10 +2525,9 @@ namespace Krypton.Pipeline
             if (module == null || string.IsNullOrWhiteSpace(originalPath) || !File.Exists(originalPath))
                 return results;
 
-            var tracePath = Path.ChangeExtension(originalPath, null) + "-payload-trace.json";
+            var tracePath = Ctx.Options.GetCapturePath("payload-trace.json");
             if (!File.Exists(tracePath) && !InvokeRunner(
                     "--payload-trace",
-                    originalPath,
                     tracePath,
                     "WinFormsPayload"))
             {
@@ -2561,8 +2562,8 @@ namespace Krypton.Pipeline
                     continue;
 
                 var decoderToken = FindStringDecoderToken(module, instructions);
-                var fieldValues = ResolveRuntimeFieldValues(originalPath, instructions, decoderToken);
-                var decodedStrings = DecodeRuntimeStrings(originalPath, decoderToken, instructions, fieldValues);
+                var fieldValues = ResolveRuntimeFieldValues(instructions, decoderToken);
+                var decodedStrings = DecodeRuntimeStrings(decoderToken, instructions, fieldValues);
                 if (TryBuildWinFormsSnapshotFromPayload(
                         module,
                         type,
@@ -2589,7 +2590,7 @@ namespace Krypton.Pipeline
             if (string.IsNullOrWhiteSpace(originalPath))
                 return result;
 
-            var dumpPath = Path.ChangeExtension(originalPath, null) + "-dynamic-dump.json";
+            var dumpPath = Ctx.Options.GetCapturePath("dynamic-dump.json");
             if (!File.Exists(dumpPath))
                 return result;
 
@@ -2884,7 +2885,6 @@ namespace Krypton.Pipeline
         }
 
         private Dictionary<uint, int> ResolveRuntimeFieldValues(
-            string originalPath,
             List<RawIlInstruction> instructions,
             uint decoderToken)
         {
@@ -2904,10 +2904,9 @@ namespace Krypton.Pipeline
             if (needed.Count == 0)
                 return new Dictionary<uint, int>();
 
-            var outPath = Path.ChangeExtension(originalPath, null) + "-payload-fields.json";
+            var outPath = Ctx.Options.GetCapturePath("payload-fields.json");
             if (!InvokeRunner(
                     "--dump-fields",
-                    originalPath,
                     outPath,
                     "WinFormsPayload",
                     needed.Select(t => "0x" + t.ToString("X8")).ToArray()))
@@ -2919,7 +2918,6 @@ namespace Krypton.Pipeline
         }
 
         private Dictionary<int, string> DecodeRuntimeStrings(
-            string originalPath,
             uint decoderToken,
             List<RawIlInstruction> instructions,
             Dictionary<uint, int> fieldValues)
@@ -2942,12 +2940,11 @@ namespace Krypton.Pipeline
             if (indices.Count == 0)
                 return new Dictionary<int, string>();
 
-            var outPath = Path.ChangeExtension(originalPath, null) + "-payload-strings.json";
+            var outPath = Ctx.Options.GetCapturePath("payload-strings.json");
             var extra = new List<string> { "0x" + decoderToken.ToString("X8") };
             extra.AddRange(indices.Select(i => i.ToString(System.Globalization.CultureInfo.InvariantCulture)));
             if (!InvokeRunner(
                     "--eval-strings",
-                    originalPath,
                     outPath,
                     "WinFormsPayload",
                     extra.ToArray()))
@@ -3371,14 +3368,13 @@ namespace Krypton.Pipeline
 
         private bool InvokeRunner(
             string mode,
-            string targetPath,
             string outputPath,
             string logPrefix,
             string[] extraArgs = null)
         {
             return RunnerInvoker.Invoke(
+                Ctx.Options,
                 mode,
-                targetPath,
                 outputPath,
                 logPrefix,
                 line => Ctx?.Options?.Logger?.Info(line),
@@ -3392,10 +3388,9 @@ namespace Krypton.Pipeline
             if (module == null || string.IsNullOrWhiteSpace(originalPath) || !File.Exists(originalPath))
                 return 0;
 
-            var dumpPath = Path.ChangeExtension(originalPath, null) + "-necrobit-dump.json";
+            var dumpPath = Ctx.Options.GetCapturePath("necrobit-dump.json");
             if (!File.Exists(dumpPath) && !InvokeRunner(
                     "--necrobit-dump",
-                    originalPath,
                     dumpPath,
                     "NecroBit"))
             {
@@ -3460,7 +3455,7 @@ namespace Krypton.Pipeline
                     .SelectMany(t => t.Methods)
                     .Where(m => m.CilMethodBody != null)
                     .ToList();
-                InlineKeyedStringsInRestoredBodies(originalPath, allBodies);
+                InlineKeyedStringsInRestoredBodies(allBodies);
 
                 return restored;
             }
@@ -3472,17 +3467,16 @@ namespace Krypton.Pipeline
         }
 
         private void InlineKeyedStringsInRestoredBodies(
-            string originalPath,
             List<AsmResolver.DotNet.MethodDefinition> restoredMethods)
         {
             if (restoredMethods == null || restoredMethods.Count == 0)
                 return;
 
-            var evidencePath = Path.ChangeExtension(originalPath, null) + "-keyed-strings.json";
+            var evidencePath = Ctx.Options.GetCapturePath("keyed-strings.json");
             if (!File.Exists(evidencePath))
             {
                 Ctx?.Options?.Logger?.Info(
-                    "No keyed-string evidence next to the input; restored bodies keep their " +
+                    $"No keyed-string evidence at {evidencePath}; restored bodies keep their " +
                     "dependency on the protection runtime.");
                 return;
             }
@@ -3544,7 +3538,7 @@ namespace Krypton.Pipeline
                 // them in a second pass. The ids come from the sites themselves, so
                 // nothing here is specific to one sample.
                 if (missing.Count > 0 &&
-                    TryEvaluateKeyedStrings(originalPath, evidencePath, singleton, decoder, missing, values))
+                    TryEvaluateKeyedStrings(evidencePath, singleton, decoder, missing, values))
                 {
                     unresolved = 0;
                     inlined += Krypton.Pipeline.Stages.StringDecryption.InlineKeyedDecoderCalls(
@@ -3575,7 +3569,6 @@ namespace Krypton.Pipeline
         // protection's own runtime object, so the value produced is the one the
         // original method would have seen.
         private bool TryEvaluateKeyedStrings(
-            string originalPath,
             string evidencePath,
             uint singleton,
             uint decoder,
@@ -3585,7 +3578,7 @@ namespace Krypton.Pipeline
             // At assembly scale there can be thousands of pairs; passing them as
             // command-line args overflows the OS limit, so they go through a file
             // that the runner reads via a single "@path" argument.
-            var pairsPath = Path.ChangeExtension(originalPath, null) + "-keyed-strings.pairs.txt";
+            var pairsPath = Ctx.Options.GetCapturePath("keyed-strings.pairs.txt");
             try
             {
                 File.WriteAllLines(pairsPath, missing.Select(pair =>
@@ -3604,10 +3597,10 @@ namespace Krypton.Pipeline
                 "@" + pairsPath
             };
 
-            var evaluatedPath = Path.ChangeExtension(originalPath, null) + "-keyed-strings.new.json";
+            var evaluatedPath = Ctx.Options.GetCapturePath("keyed-strings.new.json");
             Ctx?.Options?.Logger?.Info(
                 $"Evaluating {missing.Count} keyed string id(s) that have no evidence yet.");
-            if (!InvokeRunner("--eval-keyed-strings", originalPath, evaluatedPath, "KeyedStrings",
+            if (!InvokeRunner("--eval-keyed-strings", evaluatedPath, "KeyedStrings",
                     arguments))
             {
                 return false;

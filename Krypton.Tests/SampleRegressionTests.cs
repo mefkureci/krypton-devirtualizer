@@ -11,16 +11,27 @@ using Xunit;
 
 namespace Krypton.Tests
 {
+    // Reported as skipped, not as passed, if there's nothing to test
+    public sealed class SampleFactAttribute : FactAttribute
+    {
+        public const string Variable = "KRYPTON_TEST_ALLOW_EXECUTION";
+
+        public SampleFactAttribute()
+        {
+            if (Environment.GetEnvironmentVariable(Variable) != "1")
+                Skip = $"Runs the code of the samples. Set {Variable}=1 to enable it.";
+            else if (SampleRegressionTests.DiscoverSamplePaths().Count == 0)
+                Skip = "None of the known samples was found";
+        }
+    }
+
     public class SampleRegressionTests
     {
-        [Fact]
+        [SampleFact]
         [Trait("Category", "Regression")]
         public void Devirtualize_KnownSamples_WhenAvailable()
         {
             var samplePaths = DiscoverSamplePaths();
-            if (samplePaths.Count == 0)
-                return;
-
             var repoRoot = ResolveRepoRoot();
             var runnerPath = FindRunnerExecutable(repoRoot);
 
@@ -28,7 +39,8 @@ namespace Krypton.Tests
             {
                 var options = new DevirtualizationOptions(samplePath, new TestLogger())
                 {
-                    StrictDiagnostics = false
+                    StrictDiagnostics = false,
+                    AllowExecution = true
                 };
                 var ctx = new DevirtualizationCtx(options);
                 var devirtualizer = new Devirtualizer(ctx);
@@ -105,7 +117,7 @@ namespace Krypton.Tests
                 string.Equals(r.Name, "System.Windows.Forms", StringComparison.OrdinalIgnoreCase));
         }
 
-        private List<string> DiscoverSamplePaths()
+        internal static List<string> DiscoverSamplePaths()
         {
             var knownSamples = new[]
             {
@@ -143,7 +155,7 @@ namespace Krypton.Tests
             return results;
         }
 
-        private bool IsManagedAssembly(string path)
+        private static bool IsManagedAssembly(string path)
         {
             try
             {

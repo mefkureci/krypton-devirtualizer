@@ -37,10 +37,10 @@ readable IL:
 9. `StringDecryption` - inlines .NET Reactor string-decoder call sites as literals (opt-in).
 10. `ResourceDecryption` - restores AES+deflate protected embedded resources (opt-in).
 11. **NecroBit body restoration** - detects stub-shaped method bodies left behind by the
-    protector's runtime body-swap mechanism, captures the real bodies via a sandboxed runtime
+    protector's runtime body-swap mechanism, captures the real bodies in a separate runtime
     pass, and reinjects them with correct locals/EH/maxstack.
 
-Every classification and reconstruction step is evidence-driven (static structure + sandboxed
+Every classification and reconstruction step is evidence-driven (static structure +
 runtime capture) rather than hardcoded per-sample - the same engine runs unmodified against any
 .NET Reactor-protected input.
 
@@ -82,7 +82,7 @@ One-liner equivalent:
 dotnet build .\Krypton.Core\Krypton.Core.csproj -c Release -t:Rebuild; dotnet build .\Krypton.Pipeline\Krypton.Pipeline.csproj -c Release -t:Rebuild; dotnet msbuild .\Krypton\Krypton.csproj /t:Rebuild /p:Configuration=Release /m:1
 ```
 
-`Krypton.Runner` (the isolated `net48` sandbox host used for runtime capture/validation) builds
+`Krypton.Runner` (the separate `net48` process used for runtime capture/validation) builds
 as part of `Krypton.sln`:
 ```powershell
 dotnet build .\Krypton.Runner\Krypton.Runner.csproj -c Release
@@ -103,9 +103,38 @@ or:
 .\Krypton\bin\Release\net8.0\Krypton.exe <input-assembly.exe> --no-pause
 ```
 
+### Static mode and `--allow-execution`
+
+By default the target is only read, its code isn't run. The steps that need it are skipped and listed
+in the log: NecroBit bodies, hidden calls, and the opcodes and strings that are read at runtime. The
+output is good for reading, but it may not run.
+
+`--allow-execution` enables these steps. `Krypton.Runner` then loads the target and runs its static
+constructors and form constructors **with your rights: it can use your files and the network**. The time
+limit (60 seconds) and the memory limit (2 GB) only keep it from hanging the analysis.
+
+| Target | Use |
+|---|---|
+| Malware, or a file you don't trust | Static mode, or `--allow-execution` in a VM without network that you revert afterwards |
+| A CTF challenge or your own program | `--allow-execution`, a VM is still the safe choice |
+
+The captured data is saved as `<name>-<start of the SHA-256>-*.json`. If you copy these files from the VM
+to the output directory, static mode uses the NecroBit bodies, hidden calls and field values in them.
+
+### Options
+
+| Option | Meaning |
+|---|---|
+| `--allow-execution` | Run the target's code, see above |
+| `--output <directory>` | Write all files there instead of next to the target |
+| `--strict-diagnostics` | Stricter diagnostics |
+| `--no-pause` | Don't wait for a key at the end |
+
+Exit codes: `0` output written, `1` error, `2` no output written.
+
 ### Drag and drop usage (Windows)
 You can drag a target `.exe` (or `.dll`) file directly onto `Krypton.exe`.
-Krypton receives the dropped file path as argument and runs devirtualization for that input.
+Krypton receives the dropped file path as argument and runs devirtualization for that input in static mode.
 
 ## Output
 For `sample.exe`:
@@ -155,8 +184,10 @@ the ones above cover normal usage. Grep the pipeline sources for `KRYPTON_` for 
 
 ## Krypton.Runner
 
-`Krypton.Runner` is a `net48` sandbox host used by the pipeline (and available standalone) to
-capture runtime-only evidence without ever touching network/disk from the target assembly:
+`Krypton.Runner` is a separate `net48` process used by the pipeline (and available standalone) to
+capture runtime-only evidence. **It is not a sandbox: it runs the target's code with your rights.**
+The pipeline only starts it with `--allow-execution`; if you start it yourself, it always runs the target.
+It's used for:
 type-initializer execution, JIT preparation, NecroBit body materialization, hidden-call target
 resolution, and keyed-string evaluation. Two diagnostic modes worth knowing about:
 
@@ -215,7 +246,7 @@ builds and full changelogs. Highlights of the current release:
   failures on reinjected bodies.
 - **Wholesale NecroBit restoration**: `--necrobit-body-dump-all` replaces one-off, per-method
   body capture with a single deterministic, resumable, assembly-wide pass that classifies every
-  method by on-disk shape and captures every detected stub's real body through the sandboxed
+  method by on-disk shape and captures every detected stub's real body through the separate
   runtime host - no manual token lists.
 - **Bulk keyed-string evidence at scale**: keyed-string evaluation now batches through an
   `@file` argument instead of individual command-line arguments, removing the OS command-line

@@ -103,26 +103,15 @@ namespace Krypton.Pipeline.Stages
                 return;
             }
 
-            // ── 1. Find Krypton.Runner.exe ──────────────────────────────────────
-            string runnerPath = FindRunner();
-            if (runnerPath == null)
+            // ── 1. Run Krypton.Runner to produce a dump ─────────────────────────
+            string dumpPath = ctx.Options.GetCapturePath("dynamic-dump.json");
+            if (!RunnerInvoker.Invoke(ctx.Options, null, dumpPath, "HCR", ctx.Options.Logger.Info, ctx.Options.Logger.Warning))
             {
-                ctx.Options.Logger.Warning("[HCR] Krypton.Runner.exe not found — skipping hidden-call recovery.");
+                ctx.Options.Logger.Warning("[HCR] No dump of the hidden calls — skipping.");
                 return;
             }
 
-            // ── 2. Run Krypton.Runner to produce a dump ─────────────────────────
-            string dumpPath = Path.ChangeExtension(originalPath, null) + "-dynamic-dump.json";
-            ctx.Options.Logger.Info($"[HCR] Running Krypton.Runner on: {originalPath}");
-
-            bool dumpOk = InvokeRunner(runnerPath, originalPath, dumpPath, ctx);
-            if (!dumpOk || !File.Exists(dumpPath))
-            {
-                ctx.Options.Logger.Warning("[HCR] Runner did not produce a dump — skipping.");
-                return;
-            }
-
-            // ── 3. Parse dump and build token → callee map ───────────────────────
+            // ── 2. Parse dump and build token → callee map ───────────────────────
             var calleeMap = BuildCalleeMap(dumpPath, ctx);
             if (calleeMap == null || calleeMap.Count == 0)
             {
@@ -131,7 +120,7 @@ namespace Krypton.Pipeline.Stages
             }
             ctx.Options.Logger.Info($"[HCR] Built callee map with {calleeMap.Count} entries.");
 
-            // ── 4. Patch methods in the module ───────────────────────────────────
+            // ── 3. Patch methods in the module ───────────────────────────────────
             if (ctx.Module == null)
             {
                 ctx.Options.Logger.Warning("[HCR] Module not available — skipping.");
@@ -168,70 +157,7 @@ namespace Krypton.Pipeline.Stages
 
             ctx.Options.Logger.Success(
                 $"[HCR] Recovered {patchedCalls} hidden call(s) in {patchedMethods} method(s).");
-            WriteSiteReport(originalPath, calleeMap, siteResults, ctx);
-        }
-
-        // ──────────────────────────────────────────────────────────────────────────
-        // Runner invocation
-        // ──────────────────────────────────────────────────────────────────────────
-
-        private static string FindRunner()
-        {
-            // Deployment: Runner.exe sits next to Krypton.exe
-            // Development: Krypton is at <root>/Krypton/bin/<cfg>/net8.0/
-            //              Runner  is at <root>/Krypton.Runner/bin/<cfg>/net48/
-            //              so we walk up 3 levels to reach <root>.
-            string baseDir = AppContext.BaseDirectory;
-            // Development layout: <root>/Krypton/bin/<cfg>/net8.0/ → 4 levels up to <root>
-            string up4 = Path.Combine(baseDir, "..", "..", "..", "..");
-            var candidates = new[]
-            {
-                Path.Combine(baseDir, "Krypton.Runner.exe"),
-                Path.Combine(up4, "Krypton.Runner", "bin", "Release", "net48", "Krypton.Runner.exe"),
-                Path.Combine(up4, "Krypton.Runner", "bin", "Debug",   "net48", "Krypton.Runner.exe"),
-            };
-            return candidates.Select(Path.GetFullPath).FirstOrDefault(File.Exists);
-        }
-
-        private static bool InvokeRunner(
-            string runnerPath,
-            string targetPath,
-            string dumpPath,
-            DevirtualizationCtx ctx)
-        {
-            try
-            {
-                var psi = new ProcessStartInfo
-                {
-                    FileName               = runnerPath,
-                    Arguments              = $"\"{targetPath}\" \"{dumpPath}\"",
-                    UseShellExecute        = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError  = true,
-                };
-
-                using var proc = Process.Start(psi);
-                if (proc == null) return false;
-
-                string stdout = proc.StandardOutput.ReadToEnd();
-                string stderr = proc.StandardError.ReadToEnd();
-                proc.WaitForExit(60_000); // 60 second timeout
-
-                foreach (var line in stdout.Split('\n'))
-                    if (!string.IsNullOrWhiteSpace(line))
-                        ctx.Options.Logger.Info("  [Runner] " + line.TrimEnd());
-
-                foreach (var line in stderr.Split('\n'))
-                    if (!string.IsNullOrWhiteSpace(line))
-                        ctx.Options.Logger.Warning("  [Runner/err] " + line.TrimEnd());
-
-                return proc.ExitCode == 0;
-            }
-            catch (Exception ex)
-            {
-                ctx.Options.Logger.Warning($"[HCR] Failed to start Runner: {ex.Message}");
-                return false;
-            }
+            WriteSiteReport(calleeMap, siteResults, ctx);
         }
 
         // ──────────────────────────────────────────────────────────────────────────
@@ -588,14 +514,13 @@ namespace Krypton.Pipeline.Stages
         }
 
         private static void WriteSiteReport(
-            string originalPath,
             Dictionary<int, CalleeDescriptor> calleeMap,
             IList<HiddenCallSiteResult> sites,
             DevirtualizationCtx ctx)
         {
             try
             {
-                var path = Path.ChangeExtension(originalPath, null) + "-hidden-call-report.txt";
+                var path = ctx.Options.GetCapturePath("hidden-call-report.txt");
                 var sb = new StringBuilder();
                 sb.AppendLine("Krypton HiddenCallRecovery report");
                 sb.AppendLine("================================");

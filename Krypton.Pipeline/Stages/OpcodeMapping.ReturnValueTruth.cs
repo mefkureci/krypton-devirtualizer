@@ -54,13 +54,13 @@ namespace Krypton.Pipeline.Stages
             var originalPath = ctx.Options?.FilePath;
             if (string.IsNullOrWhiteSpace(originalPath) || !File.Exists(originalPath))
                 return;
-            if (RunnerInvoker.FindExecutable() == null)
+            if (!ctx.Options.AllowExecution || RunnerInvoker.FindExecutable() == null)
                 return;
 
             var total = 0;
             for (var round = 1; round <= MaxRounds; round++)
             {
-                var gained = RunRound(ctx, originalPath, round);
+                var gained = RunRound(ctx, round);
                 total += gained;
                 if (gained == 0)
                     break;
@@ -73,7 +73,7 @@ namespace Krypton.Pipeline.Stages
             }
         }
 
-        private static int RunRound(DevirtualizationCtx ctx, string originalPath, int round)
+        private static int RunRound(DevirtualizationCtx ctx, int round)
         {
 
             // Bytes already settled by measurement are facts, not candidates: feeding
@@ -114,7 +114,7 @@ namespace Krypton.Pipeline.Stages
             if (plans.Count == 0)
                 return 0;
 
-            var results = RunOracle(ctx, originalPath, plans, round);
+            var results = RunOracle(ctx, plans, round);
             if (results == null)
                 return 0;
 
@@ -314,14 +314,12 @@ namespace Krypton.Pipeline.Stages
 
         private static List<OracleOutcome> RunOracle(
             DevirtualizationCtx ctx,
-            string originalPath,
             List<(VMMethod Method, List<IReadOnlyDictionary<int, VMOpCode>> Assignments)> plans,
             int round)
         {
-            var basePath = Path.ChangeExtension(originalPath, null);
             var suffix = round > 1 ? "-" + round : string.Empty;
-            var planPath = basePath + "-return-oracle-plan" + suffix + ".json";
-            var outPath = basePath + "-return-oracle" + suffix + ".json";
+            var planPath = ctx.Options.GetCapturePath("return-oracle-plan" + suffix + ".json");
+            var outPath = ctx.Options.GetCapturePath("return-oracle" + suffix + ".json");
 
             try
             {
@@ -334,8 +332,8 @@ namespace Krypton.Pipeline.Stages
             }
 
             if (!RunnerInvoker.Invoke(
+                    ctx.Options,
                     "--eval-vm-candidates",
-                    originalPath,
                     outPath,
                     "ReturnOracle",
                     _ => { },

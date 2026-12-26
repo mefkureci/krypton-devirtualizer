@@ -9,6 +9,8 @@ namespace Krypton
     {
         public static Version CurrentVersion = new Version("1.0.0");
 
+        private const int ExitCodeNoOutput = 2;
+
         private static void Main(string[] args)
         {
             var logger = new ConsoleLogger();
@@ -26,7 +28,10 @@ namespace Krypton
                     return;
                 }
 
-                if (string.IsNullOrWhiteSpace(launchArguments.InputPath))
+                if (launchArguments.Error != null)
+                    logger.Error(launchArguments.Error);
+
+                if (launchArguments.Error != null || string.IsNullOrWhiteSpace(launchArguments.InputPath))
                 {
                     WriteUsage(logger, isError: true);
                     Environment.ExitCode = 1;
@@ -35,16 +40,35 @@ namespace Krypton
 
                 LogBuildProvenance(logger);
 
-                var opts = new DevirtualizationOptions(launchArguments.InputPath, logger)
+                var opts = new DevirtualizationOptions(launchArguments.InputPath, logger, launchArguments.OutputDirectory)
                 {
-                    StrictDiagnostics = launchArguments.StrictDiagnostics
+                    StrictDiagnostics = launchArguments.StrictDiagnostics,
+                    AllowExecution = launchArguments.AllowExecution
                 };
+                logger.Info($"Input: {opts.FilePath} | sha256:{opts.InputSha256}");
+                if (opts.AllowExecution)
+                    logger.Warning("--allow-execution: the target's code runs with your rights, it can use your files and network. " +
+                                   "Only use it in an isolated VM if you don't trust the target.");
+                else
+                    logger.Info("Static mode: the target's code isn't run.");
+
                 var ctx = new DevirtualizationCtx(opts);
 
                 var devirtualizer = new Devirtualizer(ctx);
                 devirtualizer.Devirtualize();
                 if (!devirtualizer.InventoryOnlyCompleted)
+                {
                     devirtualizer.Save();
+                    if (!devirtualizer.OutputWritten)
+                    {
+                        logger.Error("No output assembly was written.");
+                        Environment.ExitCode = ExitCodeNoOutput;
+                    }
+                    else if (!opts.AllowExecution)
+                    {
+                        logger.Warning("The output is for reading. Steps that need the target's code were skipped, so it may not run.");
+                    }
+                }
             }
             catch (Exception ex)
             {
@@ -102,8 +126,10 @@ namespace Krypton
                     StringComparison.Ordinal)
             };
 
-            foreach (var arg in args ?? Array.Empty<string>())
+            args = args ?? Array.Empty<string>();
+            for (var i = 0; i < args.Length; i++)
             {
+                var arg = args[i];
                 if (string.Equals(arg, "--help", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(arg, "-h", StringComparison.OrdinalIgnoreCase))
                 {
@@ -124,11 +150,27 @@ namespace Krypton
                     continue;
                 }
 
+                if (string.Equals(arg, "--allow-execution", StringComparison.OrdinalIgnoreCase))
+                {
+                    parsed.AllowExecution = true;
+                    continue;
+                }
+
+                if (string.Equals(arg, "--output", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    parsed.OutputDirectory = args[++i];
+                    continue;
+                }
+
                 if (!arg.StartsWith("--", StringComparison.Ordinal) &&
                     string.IsNullOrWhiteSpace(parsed.InputPath))
                 {
                     parsed.InputPath = arg;
+                    continue;
                 }
+
+                // Not ignored: a mistyped option would silently give another result
+                parsed.Error = $"Unknown or incomplete argument: {arg}";
             }
 
             return parsed;
@@ -136,11 +178,13 @@ namespace Krypton
 
         private static void WriteUsage(ConsoleLogger logger, bool isError)
         {
-            const string usage = "Usage: Krypton.exe <input-assembly> [--strict-diagnostics] [--no-pause] [--help]";
+            const string usage = "Usage: Krypton.exe <input-assembly> [--allow-execution] [--output <directory>] [--strict-diagnostics] [--no-pause] [--help]";
             if (isError)
                 logger.Error(usage);
             else
                 logger.Info(usage);
+            logger.Info("  --allow-execution  Run the target's code to restore NecroBit bodies, hidden calls and strings. Isolated VM only!");
+            logger.Info("  Exit codes: 0 = output written, 1 = error, 2 = no output written");
         }
 
         private sealed class LauncherArguments
@@ -149,6 +193,9 @@ namespace Krypton
             public bool StrictDiagnostics { get; set; }
             public bool PauseOnExit { get; set; }
             public bool ShowHelp { get; set; }
+            public bool AllowExecution { get; set; }
+            public string OutputDirectory { get; set; }
+            public string Error { get; set; }
         }
 
     }
