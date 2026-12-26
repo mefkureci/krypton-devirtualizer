@@ -55,16 +55,29 @@ namespace Krypton.Tests
         {
             var target = CreateProtectedTarget(out var tokens);
             var options = new DevirtualizationOptions(target, new ListLogger(_log));
+            // try { nop; leave.s next } next: ldc.i4.s 42; ret; finally { endfinally }
+            var withFinally = new byte[] { 0x00, 0xDE, 0, 0x1F, 42, 0x2A, 0xDC };
             object Body(string name, byte[] code) => new
             {
-                Token = "0x" + tokens[name].ToString("X8"), Length = code.Length, Base64 = Convert.ToBase64String(code)
+                Token = "0x" + tokens[name].ToString("X8"), Length = code.Length, Base64 = Convert.ToBase64String(code),
+                // The values in the file's header, which are those of the stub
+                MaxStackSize = 1, InitLocals = true,
+                LocalSignatureToken = name == "Large" ? "0x11000001" : "0x00000000",
+                Eh = name == "Tiny"
+                    ? new[] { new { Flags = "Finally", TryOffset = 0, TryLength = 3, HandlerOffset = 6, HandlerLength = 1 } }
+                    : null
             };
             File.WriteAllText(options.GetCapturePath("necrobit-dump.json"), JsonSerializer.Serialize(
-                new { Methods = new[] { Body("Tiny", TinyCode), Body("Large", LargeCode(tokens["Single"], tokens["Number"])) } }));
+                new { Methods = new[] { Body("Tiny", withFinally), Body("Large", LargeCode(tokens["Single"], tokens["Number"])) } }));
             File.WriteAllText(options.GetCapturePath("opcode-truth-fields.json"), JsonSerializer.Serialize(
                 new { Fields = new[] { new { Token = "0x" + tokens["Number"].ToString("X8"), Value = "7" } } }));
 
-            CheckBodies(Devirtualize(target, allowExecution: false));
+            var output = Devirtualize(target, allowExecution: false);
+
+            CheckBodies(output);
+            // The handler ends where the code ends
+            Assert.Single(ModuleDefinition.FromFile(output).GetAllTypes().SelectMany(t => t.Methods)
+                .Single(m => m.Name == "Tiny").CilMethodBody.ExceptionHandlers);
         }
 
         [Fact]
@@ -150,21 +163,16 @@ namespace Krypton.Tests
             MethodDefinition Find(string name) =>
                 module.GetAllTypes().SelectMany(t => t.Methods).Single(m => m.Name == name);
 
-            Assert.True(TinyCode.Length == Size(Find("Tiny")), log);
+            Assert.True(Find("Tiny").CilMethodBody.Instructions.Any(i => i.IsLdcI4() && i.GetLdcI4Constant() == 42), log);
             Assert.True(Find("Large").CilMethodBody.Instructions.Any(i => i.IsLdcI4() && i.GetLdcI4Constant() == 7), log);
             Assert.Single(Find("Large").CilMethodBody.LocalVariables);
+            Assert.Equal(2, Find("Large").CilMethodBody.MaxStack);
             Assert.DoesNotContain(Find("Large").CilMethodBody.Instructions, i => i.OpCode.Code == CilCode.Ldfld);
 
             var overriding = module.GetAllTypes().Single(t => t.Name == "Derived").Methods.Single(m => m.IsVirtual);
             var overridden = module.GetAllTypes().Single(t => t.Name == "Shape").Methods.Single(m => m.IsVirtual);
             Assert.NotEqual(VirtualName, overriding.Name);
             Assert.Equal(overridden.Name, overriding.Name);
-        }
-
-        private static int Size(MethodDefinition method)
-        {
-            method.CilMethodBody.Instructions.CalculateOffsets();
-            return method.CilMethodBody.Instructions.Size;
         }
 
         private static int Run(string path)

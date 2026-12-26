@@ -15,6 +15,8 @@ Hataların her biri bir sonrakini gizliyordu.
 | `MethodBody is already assigned`, hiçbir gövde geri konmuyor | AsmResolver 6'da bir gövdenin tek sahibi olabilir | `SetBody` önce eski sahibinden ayırır |
 | Gövdelerin yarısı bulunamıyor | Tablonun anahtarı kodun adresi: başlık 1 **veya 12** bayt | Runner ikisini de dener |
 | Yerel değişkenler ve `try/catch` eksik | Bunlar başlıkta, koruma başlığı bellekte düzeltiyor | Runner bellekteki başlığı da kaydeder |
+| `InvalidProgramException` | Yığın sınırı (`.maxstack`) boş gövdenin başlığından alınıyordu | Yakalanan ve hesaplanan değerin büyüğü yazılır |
+| Metodun tam sonunda biten `catch`/`finally` düşüyordu | Bitiş noktası bir komuta denk gelmiyor | Gövdenin son etiketi kullanılır |
 | Açılışta `TypeInitializationException` | Kod, atlama kararları için korumanın VM'inin doldurduğu sayıları okuyor; o VM çıktıda yok | `ProtectionDetachment.InlineConstants` sayıları sabit olarak yazar |
 | `TypeLoadException` (iç içe tür) | Runner `Dis+Ic` yazar, kod yalnız `Dis/Ic` tanıyordu | Tek kurucu: `BuildTypeReference` |
 | `TypeLoadException` (uygulaması yok) | Yeniden adlandırma, ezen metotla temel metoda farklı ad veriyordu | Aynı adlı sanal metotlar aynı yeni adı alır |

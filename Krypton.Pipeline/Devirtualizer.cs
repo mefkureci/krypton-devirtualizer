@@ -3866,17 +3866,21 @@ namespace Krypton.Pipeline
                 // declares neither.
                 ApplyRestoredBodyShape(module, body, instructions, entry);
 
-                // Prefer the max stack the protection recorded for the real body. The
-                // recomputation can undercount when a reconstructed call reference's
-                // stack effect is read differently than at capture time, which the JIT
-                // then rejects as an invalid program; the captured value is what the
-                // body actually ran with.
+                method.SetBody(body);
+
+                // The JIT rejects a body that needs more than its max stack, and either source can
+                // be too low: the recomputation when a call reference's stack effect is read
+                // differently than at capture time, and the captured value when it's still that
+                // of the stub because the protection doesn't correct the header.
                 if (entry.ValueKind == JsonValueKind.Object &&
                     entry.TryGetProperty("MaxStackSize", out var msProp) &&
                     msProp.TryGetInt32(out var capturedMaxStack) && capturedMaxStack > 0)
                 {
                     body.ComputeMaxStackOnBuild = false;
-                    body.MaxStack = capturedMaxStack;
+                    var needed = 0;
+                    try { needed = body.ComputeMaxStack(); }
+                    catch (StackImbalanceException) { /* the captured value is all there is */ }
+                    body.MaxStack = Math.Max(capturedMaxStack, needed);
                 }
                 else
                 {
@@ -3885,7 +3889,6 @@ namespace Krypton.Pipeline
                 body.VerifyLabelsOnBuild = false;
                 body.BuildFlags &= ~(CilMethodBodyBuildFlags.VerifyLabels |
                                      CilMethodBodyBuildFlags.FullValidation);
-                method.SetBody(body);
                 return true;
             }
             catch (Exception ex)
@@ -3941,11 +3944,13 @@ namespace Krypton.Pipeline
             foreach (var instruction in instructions)
                 byOffset[(int)instruction.Offset] = instruction;
 
-            CilInstructionLabel LabelAt(int offset)
+            var last = instructions[instructions.Count - 1];
+            ICilLabel LabelAt(int offset)
             {
-                return byOffset.TryGetValue(offset, out var instruction)
-                    ? new CilInstructionLabel(instruction)
-                    : null;
+                if (byOffset.TryGetValue(offset, out var instruction))
+                    return new CilInstructionLabel(instruction);
+                // A handler can be the last thing in the method
+                return offset == (int) last.Offset + last.Size ? body.Instructions.EndLabel : null;
             }
 
             foreach (var clause in clauses.EnumerateArray())
