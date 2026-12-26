@@ -60,6 +60,14 @@ namespace Krypton.Pipeline.Services
                     }
                 }
                 sb.AppendLine($"Instructions: {total} | Mapped: {mapped} | Unknown: {total - mapped}");
+                if (method.DecodeError != null)
+                    sb.AppendLine($"DECODE FAILED: {method.DecodeError}");
+                if (method.CilIssueCount.HasValue)
+                {
+                    sb.AppendLine(
+                        $"Stack problems in rebuilt IL: cil={method.CilIssueCount}, dnlib={method.DnlibIssueCount} | " +
+                        $"body written: {(method.RecompiledBody != null ? "yes" : "no")}");
+                }
                 sb.AppendLine($"Unknown VM bytes: {(total == mapped ? "<none>" : string.Join(", ", unknownGroups))}");
                 sb.AppendLine("Used VM bytes (byte -> opcode, operand-type):");
                 foreach (var vmByte in method.MethodBody.Instructions.Select(i => i.VmByte).Distinct().OrderBy(i => i))

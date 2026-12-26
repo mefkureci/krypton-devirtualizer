@@ -31,7 +31,9 @@ namespace Krypton.Core.Architecture
             switch (EHType)
             {
                 case VMExceptionHandlerType.Catch:
-                    CatchType = (ITypeDescriptor) Module.LookupMember(Parser.ReadEncryptedByte());
+                    var token = Parser.ReadEncryptedByte();
+                    // An unreadable catch type costs this clause its type, not the whole run.
+                    CatchType = Module.TryLookupMember(token, out var member) ? member as ITypeDescriptor : null;
                     break;
                 case VMExceptionHandlerType.Filter:
                     Filter = Parser.ReadEncryptedByte();

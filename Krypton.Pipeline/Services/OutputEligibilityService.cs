@@ -39,7 +39,7 @@ namespace Krypton.Pipeline.Services
             }
 
             var methodsWithUnknown = ctx.VirtualizedMethods
-                .Where(q => q.MethodBody.Instructions.Any(i => !i.IsResolved))
+                .Where(q => q.DecodeError != null || q.MethodBody.Instructions.Any(i => !i.IsResolved))
                 .ToList();
             decision.MethodsWithUnknownCount = methodsWithUnknown.Count;
             var allowPartialOutput = string.Equals(

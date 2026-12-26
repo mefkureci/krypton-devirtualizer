@@ -18,13 +18,15 @@ namespace Krypton.Pipeline.Stages
         internal const string RuntimeFieldTruthSource = "runtime-truth-override";
 
         private const int MaxSolverOpBytes = 12;
-        private const long MaxSolverCombinations = 8_000_000;
+        private const long MaxSolverSteps = 20_000_000;
+        private const int MaxSolverSolutions = 256;
         private const int MinSolverGroups = 8;
 
         private static readonly VMOpCode[] BinaryArithmeticCandidates =
         {
             VMOpCode.Add, VMOpCode.Sub, VMOpCode.Mul, VMOpCode.And,
-            VMOpCode.Or, VMOpCode.Xor, VMOpCode.Shl, VMOpCode.Shr
+            VMOpCode.Or, VMOpCode.Xor, VMOpCode.Shl, VMOpCode.Shr,
+            VMOpCode.Shr_Un, VMOpCode.Div, VMOpCode.Div_Un, VMOpCode.Rem, VMOpCode.Rem_Un
         };
 
         private static readonly VMOpCode[] UnaryArithmeticCandidates =
@@ -278,20 +280,15 @@ namespace Krypton.Pipeline.Stages
         }
 
         private static bool IsInt32Field(FieldDefinition field) =>
-            field.Signature?.FieldType?.ElementType == AsmResolver.PE.DotNet.Metadata.Tables.Rows.ElementType.I4;
+            field.Signature?.FieldType?.ElementType == AsmResolver.PE.DotNet.Metadata.Tables.ElementType.I4;
 
         private Dictionary<uint, int> ReadRuntimeIntFields(DevirtualizationCtx ctx, string originalPath)
         {
             var result = new Dictionary<uint, int>();
             var outPath = Path.ChangeExtension(originalPath, null) + "-opcode-truth-fields.json";
 
-            if (!RunnerInvoker.Invoke(
-                    "--dump-fields",
-                    originalPath,
-                    outPath,
-                    "FieldTruth",
-                    _ => { },
-                    line => ctx.Options.Logger.Warning(line)))
+            if (!RunnerInvoker.HasFreshEvidence(ctx, outPath) &&
+                !RunnerInvoker.Invoke(ctx, "--dump-fields", outPath, "FieldTruth", logOutput: false))
             {
                 return result;
             }
@@ -395,73 +392,99 @@ namespace Krypton.Pipeline.Stages
             Dictionary<int, int> arities,
             Dictionary<uint, int> truth)
         {
-            var choices = opBytes
-                .Select(b => arities[b] == 2 ? BinaryArithmeticCandidates : UnaryArithmeticCandidates)
-                .ToList();
-
-            var combinations = 1L;
-            foreach (var choice in choices)
+            var solutions = FindSemantics(
+                groups.Select(g => (g.Sequence, truth[g.FieldToken])).ToList(), arities, out var complete);
+            if (!complete)
             {
-                combinations *= choice.Length;
-                if (combinations > MaxSolverCombinations)
-                {
-                    ctx.Options.Logger.Info(
-                        "Runtime-field solver: candidate space too large; leaving mapping untouched.");
-                    return null;
-                }
+                ctx.Options.Logger.Info(
+                    "Runtime-field solver: too many possible assignments; leaving mapping untouched.");
+                return null;
             }
 
-            var indices = new int[opBytes.Count];
-            var assignment = new Dictionary<int, VMOpCode>(opBytes.Count);
-            Dictionary<int, VMOpCode> solution = null;
-            var stack = new int[64];
-
-            for (var n = 0L; n < combinations; n++)
-            {
-                var rest = n;
-                for (var i = 0; i < indices.Length; i++)
-                {
-                    indices[i] = (int) (rest % choices[i].Length);
-                    rest /= choices[i].Length;
-                }
-
-                for (var i = 0; i < opBytes.Count; i++)
-                    assignment[opBytes[i]] = choices[i][indices[i]];
-
-                var ok = true;
-                foreach (var group in groups)
-                {
-                    if (!TryEvaluateGroup(group, assignment, stack, out var value) ||
-                        value != truth[group.FieldToken])
-                    {
-                        ok = false;
-                        break;
-                    }
-                }
-
-                if (!ok)
-                    continue;
-                if (solution != null)
-                {
-                    ctx.Options.Logger.Info(
-                        "Runtime-field solver: observed values do not single out one opcode assignment; leaving mapping untouched.");
-                    return null;
-                }
-
-                solution = new Dictionary<int, VMOpCode>(assignment);
-            }
-
-            if (solution == null)
+            if (solutions.Count == 0)
             {
                 ctx.Options.Logger.Info(
                     "Runtime-field solver: no opcode assignment reproduces the observed field values; leaving mapping untouched.");
+                return null;
             }
 
-            return solution;
+            // A byte is proven when every assignment that fits gives it the same opcode.
+            var proven = new Dictionary<int, VMOpCode>();
+            foreach (var vmByte in opBytes)
+            {
+                var values = solutions
+                    .Select(s => s.TryGetValue(vmByte, out var op) ? op : (VMOpCode?) null)
+                    .Distinct()
+                    .ToList();
+                if (values.Count == 1 && values[0].HasValue)
+                    proven[vmByte] = values[0].Value;
+                else
+                    ctx.Options.Logger.Info(
+                        $"Runtime-field solver: vm 0x{vmByte:X2} stays open ({string.Join(", ", values)} all fit).");
+            }
+
+            return proven;
         }
 
+        // Tries opcodes only for the bytes the next group needs and drops a choice as soon as
+        // one observed value contradicts it, so most of the space is never visited.
+        internal static List<Dictionary<int, VMOpCode>> FindSemantics(
+            List<(List<(bool IsConstant, int Value)> Sequence, int Expected)> groups,
+            Dictionary<int, int> arities,
+            out bool complete)
+        {
+            var ordered = groups
+                .Select(g => (Group: g, Bytes: g.Sequence.Where(e => !e.IsConstant).Select(e => e.Value).Distinct().ToList()))
+                .OrderBy(g => g.Bytes.Count)
+                .ToList();
+            var solutions = new List<Dictionary<int, VMOpCode>>();
+            var assignment = new Dictionary<int, VMOpCode>();
+            var stack = new int[64];
+            var steps = 0L;
+            var aborted = false;
+
+            void Search(int index)
+            {
+                if (aborted || ++steps > MaxSolverSteps || solutions.Count > MaxSolverSolutions)
+                {
+                    aborted = true;
+                    return;
+                }
+
+                if (index == ordered.Count)
+                {
+                    solutions.Add(new Dictionary<int, VMOpCode>(assignment));
+                    return;
+                }
+
+                var (group, bytes) = ordered[index];
+                var open = bytes.Where(b => !assignment.ContainsKey(b)).Select(b => (int?) b).FirstOrDefault();
+                if (open == null)
+                {
+                    if (TryEvaluateGroup(group.Sequence, assignment, stack, out var value) && value == group.Expected)
+                        Search(index + 1);
+                    return;
+                }
+
+                foreach (var opCode in arities[open.Value] == 2 ? BinaryArithmeticCandidates : UnaryArithmeticCandidates)
+                {
+                    assignment[open.Value] = opCode;
+                    Search(index);
+                }
+                assignment.Remove(open.Value);
+            }
+
+            Search(0);
+            complete = !aborted;
+            return solutions;
+        }
+
+        private static bool IsDivision(VMOpCode opCode) =>
+            opCode == VMOpCode.Div || opCode == VMOpCode.Div_Un ||
+            opCode == VMOpCode.Rem || opCode == VMOpCode.Rem_Un;
+
         private static bool TryEvaluateGroup(
-            FieldInitGroup group,
+            List<(bool IsConstant, int Value)> sequence,
             Dictionary<int, VMOpCode> assignment,
             int[] stack,
             out int result)
@@ -469,7 +492,7 @@ namespace Krypton.Pipeline.Stages
             result = 0;
             var depth = 0;
 
-            foreach (var (isConstant, value) in group.Sequence)
+            foreach (var (isConstant, value) in sequence)
             {
                 if (isConstant)
                 {
@@ -493,6 +516,8 @@ namespace Krypton.Pipeline.Stages
 
                 var b = stack[--depth];
                 var a = stack[depth - 1];
+                if (b == 0 && IsDivision(opCode))
+                    return false;
                 stack[depth - 1] = opCode switch
                 {
                     VMOpCode.Add => unchecked(a + b),
@@ -503,6 +528,12 @@ namespace Krypton.Pipeline.Stages
                     VMOpCode.Xor => a ^ b,
                     VMOpCode.Shl => a << (b & 31),
                     VMOpCode.Shr => a >> (b & 31),
+                    VMOpCode.Shr_Un => unchecked((int) ((uint) a >> (b & 31))),
+                    // int.MinValue / -1 traps in the CLR as well; 64-bit math only keeps it from trapping here.
+                    VMOpCode.Div => unchecked((int) ((long) a / b)),
+                    VMOpCode.Rem => unchecked((int) ((long) a % b)),
+                    VMOpCode.Div_Un => unchecked((int) ((uint) a / (uint) b)),
+                    VMOpCode.Rem_Un => unchecked((int) ((uint) a % (uint) b)),
                     _ => 0
                 };
             }

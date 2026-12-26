@@ -37,11 +37,11 @@ readable IL:
 9. `StringDecryption` - inlines .NET Reactor string-decoder call sites as literals (opt-in).
 10. `ResourceDecryption` - restores AES+deflate protected embedded resources (opt-in).
 11. **NecroBit body restoration** - detects stub-shaped method bodies left behind by the
-    protector's runtime body-swap mechanism, captures the real bodies via a sandboxed runtime
-    pass, and reinjects them with correct locals/EH/maxstack.
+    protector's runtime body-swap mechanism, captures the real bodies by running the target
+    (needs `--allow-execution`), and reinjects them with correct locals/EH/maxstack.
 
-Every classification and reconstruction step is evidence-driven (static structure + sandboxed
-runtime capture) rather than hardcoded per-sample - the same engine runs unmodified against any
+Every classification and reconstruction step is evidence-driven (static structure, plus
+runtime capture when execution is allowed) rather than hardcoded per-sample - the same engine runs unmodified against any
 .NET Reactor-protected input.
 
 ## Practical Goal
@@ -82,7 +82,7 @@ One-liner equivalent:
 dotnet build .\Krypton.Core\Krypton.Core.csproj -c Release -t:Rebuild; dotnet build .\Krypton.Pipeline\Krypton.Pipeline.csproj -c Release -t:Rebuild; dotnet msbuild .\Krypton\Krypton.csproj /t:Rebuild /p:Configuration=Release /m:1
 ```
 
-`Krypton.Runner` (the isolated `net48` sandbox host used for runtime capture/validation) builds
+`Krypton.Runner` (the separate `net48` process used for runtime capture/validation) builds
 as part of `Krypton.sln`:
 ```powershell
 dotnet build .\Krypton.Runner\Krypton.Runner.csproj -c Release
@@ -92,6 +92,8 @@ dotnet build .\Krypton.Runner\Krypton.Runner.csproj -c Release
 ```powershell
 dotnet test Krypton.sln -c Release
 ```
+The sample test is reported as skipped when no sample is found. Put one in the repository folder or
+set `KRYPTON_SAMPLES` to its folder. Its runtime checks also need `KRYPTON_ALLOW_EXECUTION=1`.
 
 ## Run
 ```powershell
@@ -103,14 +105,39 @@ or:
 .\Krypton\bin\Release\net8.0\Krypton.exe <input-assembly.exe> --no-pause
 ```
 
+### Static by default: `--allow-execution`
+Krypton does not run the input unless you ask for it. These steps need the target to run and are
+skipped otherwise: NecroBit body capture, hidden-call capture, runtime field values, the
+return-value oracle, the payload trace and keyed-string evaluation.
+
+```powershell
+.\Krypton\bin\Release\net8.0\Krypton.exe <input-assembly.exe> --allow-execution --no-pause
+```
+
+**`Krypton.Runner` is not a sandbox.** It is an ordinary child process with your user rights, and
+the target's code really runs in it. For malware use an isolated VM with no network.
+
+To keep the analysis itself outside the VM: run once in the VM, then copy the evidence files
+(`*.json`) together with their `*.sha256` files next to the same input. A later static run uses
+them. Evidence whose `.sha256` does not match the input is ignored.
+
+### Exit codes
+- `0`: output written (or inventory-only run finished)
+- `2`: the run ended without an output file; the log says why
+
 ### Drag and drop usage (Windows)
 You can drag a target `.exe` (or `.dll`) file directly onto `Krypton.exe`.
 Krypton receives the dropped file path as argument and runs devirtualization for that input.
+This is a static run. Set `KRYPTON_ALLOW_EXECUTION=1` to let dropped files run too.
 
 ## Output
 For `sample.exe`:
 - patched output: `sample-Devirtualized.exe`
 - report: `sample-Devirtualized-report.txt`
+
+If the input has no VM methods and only the cleanup stage changed something, the output is still
+written, with a warning. It is meant for reading: whatever is still protected stays protected, and
+the file may not run.
 
 ## Useful Environment Variables
 
@@ -119,6 +146,11 @@ For `sample.exe`:
 - `KRYPTON_LOG_VM_MAP=1`
 - `KRYPTON_LOG_LOCAL_TYPES=1`
 - `KRYPTON_LOG_EXCEPTIONS=1`
+
+### Running the target
+- `KRYPTON_ALLOW_EXECUTION=1` (same as `--allow-execution`; the input WILL run on this machine)
+- `KRYPTON_RUNNER_TIMEOUT_SECONDS=300` (time limit for each run of the target)
+- `KRYPTON_INVENTORY_ONLY=1` never runs the target, whatever the other settings say
 
 ### Mapping behavior
 - `KRYPTON_ENABLE_AGGRESSIVE_LAST_RESORT=1` (enables aggressive tie-breaks in rare-opcode inference; default is strict/safety-first)
@@ -155,8 +187,9 @@ the ones above cover normal usage. Grep the pipeline sources for `KRYPTON_` for 
 
 ## Krypton.Runner
 
-`Krypton.Runner` is a `net48` sandbox host used by the pipeline (and available standalone) to
-capture runtime-only evidence without ever touching network/disk from the target assembly:
+`Krypton.Runner` is a separate `net48` process used by the pipeline (and available standalone) to
+capture runtime-only evidence. It runs code of the target assembly and does **not** restrict its
+access to network or disk, so use it in an isolated VM. It covers:
 type-initializer execution, JIT preparation, NecroBit body materialization, hidden-call target
 resolution, and keyed-string evaluation. Two diagnostic modes worth knowing about:
 
@@ -215,7 +248,7 @@ builds and full changelogs. Highlights of the current release:
   failures on reinjected bodies.
 - **Wholesale NecroBit restoration**: `--necrobit-body-dump-all` replaces one-off, per-method
   body capture with a single deterministic, resumable, assembly-wide pass that classifies every
-  method by on-disk shape and captures every detected stub's real body through the sandboxed
+  method by on-disk shape and captures every detected stub's real body through the
   runtime host - no manual token lists.
 - **Bulk keyed-string evidence at scale**: keyed-string evaluation now batches through an
   `@file` argument instead of individual command-line arguments, removing the OS command-line

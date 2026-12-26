@@ -8,6 +8,7 @@ using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Text;
 using AsmResolver.DotNet;
+using AsmResolver.DotNet.Signatures;
 using Krypton.Core;
 using Krypton.Core.Architecture;
 
@@ -170,7 +171,16 @@ namespace Krypton.Pipeline.Stages
                     ctx.PatternMatcher.SetOpCodeValue(replacement, vmByte);
 
                 ctx.OpcodeConfidence ??= new Dictionary<int, OpcodeMappingConfidence>();
-                ctx.OpcodeConfidence[vmByte] = new OpcodeMappingConfidence(replacement, 1.0, "metadata-types");
+                ctx.OpcodeConfidence[vmByte] = sameShape.Count == 1
+                    ? new OpcodeMappingConfidence(replacement, 1.0, "metadata-types")
+                    // Chosen among several that all fit the types: a preference, not a proof.
+                    : new OpcodeMappingConfidence(replacement, 0.5, "conversion-family-preference");
+                if (sameShape.Count > 1)
+                {
+                    ctx.Options.Logger.Warning(
+                        $"vm 0x{vmByte:X2} -> {replacement} is a guess; also possible: " +
+                        string.Join(", ", sameShape.Where(o => o != replacement)));
+                }
                 mapping[vmByte] = replacement;
 
                 foreach (var method in ctx.VirtualizedMethods)
@@ -1942,7 +1952,18 @@ namespace Krypton.Pipeline.Stages
                 return true;
             }
 
-            if (ctx.PatternMatcher.GetOpCodeValue(vmByte) == VMOpCode.Dup &&
+            var currentStackOpcode = ctx.PatternMatcher.GetOpCodeValue(vmByte);
+            // A semantic-validator remap to Nop is only a provisional answer for an
+            // operandless byte. A byte at a catch entry consumes the exception object,
+            // and a byte after a value-returning call consumes that value. Treating either
+            // as Nop produces unverifiable IL with a non-empty stack at leave/ret.
+            var isProvisionalSemanticNop = currentStackOpcode == VMOpCode.Nop &&
+                ctx.OpcodeConfidence != null &&
+                ctx.OpcodeConfidence.TryGetValue(vmByte, out var stackConfidence) &&
+                (stackConfidence.Source ?? string.Empty).IndexOf(
+                    "semantic-validator-remap",
+                    StringComparison.OrdinalIgnoreCase) >= 0;
+            if ((currentStackOpcode == VMOpCode.Dup || isProvisionalSemanticNop) &&
                 !IsTrustedHandlerPattern(ctx, vmByte) &&
                 LooksLikePopUsage(ctx, vmByte))
             {

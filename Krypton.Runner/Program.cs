@@ -945,9 +945,20 @@ namespace Krypton.Runner
                 };
                 using (var p = System.Diagnostics.Process.Start(psi))
                 {
-                    string stdout = p.StandardOutput.ReadToEnd();
-                    string stderr = p.StandardError.ReadToEnd();
-                    p.WaitForExit(15000); // 15 second timeout
+                    // Read while waiting: a form that never returns would otherwise block here forever.
+                    var outTask = p.StandardOutput.ReadToEndAsync();
+                    var errTask = p.StandardError.ReadToEndAsync();
+                    bool finished = p.WaitForExit(60000);
+                    if (!finished)
+                    {
+                        try { p.Kill(); }
+                        catch (InvalidOperationException) { /* it exited in between */ }
+                        Console.WriteLine("[Runner] Form snapshot timed out and was stopped.");
+                    }
+
+                    System.Threading.Tasks.Task.WaitAll(new System.Threading.Tasks.Task[] { outTask, errTask }, 5000);
+                    string stdout = outTask.Status == System.Threading.Tasks.TaskStatus.RanToCompletion ? outTask.Result : "";
+                    string stderr = errTask.Status == System.Threading.Tasks.TaskStatus.RanToCompletion ? errTask.Result : "";
 
                     if (!string.IsNullOrWhiteSpace(stdout))
                         foreach (var line in stdout.Split('\n'))
@@ -959,7 +970,7 @@ namespace Krypton.Runner
                             if (!string.IsNullOrWhiteSpace(line))
                                 Console.Error.WriteLine("[ChildRunner/err] " + line.TrimEnd());
 
-                    return p.ExitCode == 0;
+                    return finished && p.ExitCode == 0;
                 }
             }
             catch (Exception ex)

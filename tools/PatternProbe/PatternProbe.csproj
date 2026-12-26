@@ -8,6 +8,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\Krypton.Core\Krypton.Core.csproj" />
     <ProjectReference Include="..\..\Krypton.Pipeline\Krypton.Pipeline.csproj" />
-    <PackageReference Include="AsmResolver.DotNet" Version="5.5.1" />
+    <PackageReference Include="AsmResolver.DotNet" Version="6.1.0" />
   </ItemGroup>
 </Project>

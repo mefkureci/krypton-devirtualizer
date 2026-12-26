@@ -39,12 +39,21 @@ namespace Krypton
                 {
                     StrictDiagnostics = launchArguments.StrictDiagnostics
                 };
+                opts.AllowExecution |= launchArguments.AllowExecution;
+                if (opts.AllowExecution)
+                    logger.Warning("Execution is allowed: the input assembly WILL RUN on this machine. Use an isolated VM for malware.");
+                else
+                    logger.Info("Static analysis only: the input is never run. --allow-execution (inside a VM) enables the runtime-assisted stages.");
                 var ctx = new DevirtualizationCtx(opts);
 
                 var devirtualizer = new Devirtualizer(ctx);
                 devirtualizer.Devirtualize();
                 if (!devirtualizer.InventoryOnlyCompleted)
+                {
                     devirtualizer.Save();
+                    if (!devirtualizer.OutputWritten)
+                        Environment.ExitCode = 2;
+                }
             }
             catch (Exception ex)
             {
@@ -124,6 +133,12 @@ namespace Krypton
                     continue;
                 }
 
+                if (string.Equals(arg, "--allow-execution", StringComparison.OrdinalIgnoreCase))
+                {
+                    parsed.AllowExecution = true;
+                    continue;
+                }
+
                 if (!arg.StartsWith("--", StringComparison.Ordinal) &&
                     string.IsNullOrWhiteSpace(parsed.InputPath))
                 {
@@ -136,7 +151,7 @@ namespace Krypton
 
         private static void WriteUsage(ConsoleLogger logger, bool isError)
         {
-            const string usage = "Usage: Krypton.exe <input-assembly> [--strict-diagnostics] [--no-pause] [--help]";
+            const string usage = "Usage: Krypton.exe <input-assembly> [--allow-execution] [--strict-diagnostics] [--no-pause] [--help]";
             if (isError)
                 logger.Error(usage);
             else
@@ -148,6 +163,7 @@ namespace Krypton
             public string InputPath { get; set; }
             public bool StrictDiagnostics { get; set; }
             public bool PauseOnExit { get; set; }
+            public bool AllowExecution { get; set; }
             public bool ShowHelp { get; set; }
         }
 

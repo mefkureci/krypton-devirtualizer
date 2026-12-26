@@ -37,6 +37,9 @@ namespace Krypton.Core.Disassembly
             var exceptionHandlers = Ctx.Parser.ReadEncryptedByte();
             var instructions = Ctx.Parser.ReadEncryptedByte();
 
+            if (locals < 0 || exceptionHandlers < 0 || instructions < 0)
+                throw new DevirtualizationException("Disassembling exception: negative record count.");
+
             ReadLocals(method, locals);
             ReadExceptionHandlers(method, exceptionHandlers);
             ReadAllInstructions(method, instructions);
@@ -105,11 +108,17 @@ namespace Krypton.Core.Disassembly
                 5 => ((Func<object>) (() =>
                 {
                     var count = Ctx.Parser.ReadEncryptedByte();
+                    var stream = Ctx.Parser.Reader.BaseStream;
+                    if (count < 0 || count > stream.Length - stream.Position)
+                        throw new DevirtualizationException($"Disassembling exception: invalid switch size {count}.");
                     var array = new int[count];
                     for (var i = 0; i < count; i++) array[i] = Ctx.Parser.ReadEncryptedByte();
                     return array;
                 }))(),
-                _ => null
+                0 => null,
+                // Its length is unknown, so every byte after it would be misread.
+                _ => throw new DevirtualizationException(
+                    $"Disassembling exception: unknown operand type {operandType}.")
             };
         }
     }

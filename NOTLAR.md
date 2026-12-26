@@ -635,3 +635,39 @@ tam-tutarlılık (tip+EH+erişilebilirlik) hem yalnız-derinlik sürümü, dev
 — o metodun kendi eşlemesi de yanlış olduğu için orada dengeyi Throw kuruyor.
 Yani yanlış bir bağlam, yanlış bir kanıt üretiyor. İkisi de geri alındı; ölçüt
 güvenilir olmadan bu iki byte'a dokunulmamalı.
+
+## 2026-12-23 — Denetim düzeltmeleri + AsmResolver 6.1.0
+
+**DAVRANIŞ DEĞİŞTİ: örnek artık varsayılan olarak ÇALIŞTIRILMIYOR.** Runner bir sandbox
+değil, örneğin kodunu kullanıcı yetkisiyle çalıştıran normal bir süreç. `--allow-execution`
+(veya `KRYPTON_ALLOW_EXECUTION=1`) verilmezse NecroBit, HCR, FieldTruth, dönüş-değeri
+oracle'ı ve keyed-string değerlendirmesi atlanır. 2026-09-05 (7)'deki "oracle varsayılan
+açık" kararı izin verildiğinde aynen geçerli. Sürükle-bırak da artık statik çalışır.
+`KRYPTON_INVENTORY_ONLY` her durumda örneği çalıştırmaz.
+
+**AsmResolver 6.1.0:** `Resolve(ctx)` çözemeyince istisna atıyor; `AsmResolverV6Compatibility`
+bunu `null`'a çeviriyor. Yeni kodda da bu uzantılar kullanılmalı. Bağlanmamış bir
+`CilMethodBody` üzerinde `ret` için pop sayısı 0 döner; `Ret` bu yüzden elle ele alınıyor.
+
+**Diğer düzeltmeler:**
+- Kanıt dosyaları `<dosya>.sha256` ile girdiye bağlı; damgasız eski dump'lar kullanılmaz.
+- Runner'a süre sınırı (300 sn, `KRYPTON_RUNNER_TIMEOUT_SECONDS`), form görüntüsüne 60 sn.
+- `ResourceParser`: metot kayıtlarının en az yarısı gerçekten çözülmeli.
+- VM yükü olmayan örnekte yalnız VM aşamaları atlanır. Tek bozuk metot koşuyu durdurmaz.
+- `CilBodyStackAnalyzer` bilinmeyen opcode'da susmuyor; filter ve metot sonu denetleniyor.
+- `Ldc_I4` → `ldtoken` yalnız tüketen komut handle bekliyorsa (`0x0100007F` = 127.0.0.1).
+- `newobj; ldsfld` → `stsfld` yalnız VM gövdelerinde ve yığın hatasını azaltıyorsa.
+- Oracle: tipli aritmetik, bool/char/enum karşılaştırması; yargılanamayan adaylar elenmez,
+  "kararsız" olarak hayatta kalanlara eklenir.
+- Alan çözücü: `Shr_Un/Div/Rem` eklendi; yalnız bütün çözümlerin aynı dediği byte uygulanır.
+- `Conv_I4` tercihi artık kanıt (1.0) değil, tahmin (0.5) olarak raporlanır.
+- Kaynak çözme: rastgele çöp kabul edilmez. Yığın sorunları logda ve raporda görünür.
+- Çıktı yoksa çıkış kodu 2.
+- Yalnız temizlik (isim, kontrol akışı, sabit) yapılabilen dosyada da çıktı yazılır; log bunun
+  okuma amaçlı olduğunu söyler. Bu durumda stabilizasyon adımları (Reactor kodu boşaltma, cctor
+  kapatma vb.) varsayılan kapalıdır: korumasız MSBuild.exe'de 164 gerçek metodu boşaltıyordu. Hiçbir değişiklik yoksa çıktı yine yazılmaz.
+
+**Ölçüm (statik, örnek çalıştırılmadan):** WindowsFormsApplication37: 3 metottan 2'si yazıldı,
+1'i IL kapısında kaldı (öncekiyle aynı); vm ihlali 63 → 60. `_Slayed`: 15 → 7, çıktı önceki gibi
+yok. `0x07` her ikisinde `Conv_U8` yerine `EndFinally` oldu.
+**ÖLÇÜLMEDİ:** `--allow-execution` ile uçtan uca koşu (NecroBit, HCR, oracle).

@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text;
+using AsmResolver.DotNet;
 using Krypton.Core.Payload;
 
 namespace Krypton.Core.Parser
@@ -80,7 +81,9 @@ namespace Krypton.Core.Parser
                                     out var stringOffsets,
                                     out var stringSizes,
                                     out var methodKeys,
-                                    out var rejectionReason))
+                                    out var rejectionReason) ||
+                                !MethodRecordsDecode(
+                                    slicedCandidate.Data, operands, methodKeys, Ctx.Module, ref rejectionReason))
                             {
                                 if (strictDiagnostics)
                                 {
@@ -276,6 +279,83 @@ namespace Krypton.Core.Parser
             }
         }
 
+        // Most .resources files happen to fit the loose table layout. Real method records also
+        // name a method of this module and decode to exactly their declared size, which chance
+        // matches do not. Half is enough, so a payload with some damaged records still passes.
+        private bool MethodRecordsDecode(
+            byte[] data, byte[] operands, int[] methodKeys, ModuleDefinition module, ref string rejectionReason)
+        {
+            var sizes = lastParsedMethodSizes;
+            using var reader = new BinaryReader(new MemoryStream(data, false));
+            var valid = 0;
+            for (var i = 0; i < methodKeys.Length; i++)
+            {
+                reader.BaseStream.Position = methodKeys[i];
+                if (IsMethodRecord(reader, operands, methodKeys[i] + sizes[i], module))
+                    valid++;
+            }
+
+            if (valid * 2 >= methodKeys.Length)
+                return true;
+
+            rejectionReason = $"only {valid} of {methodKeys.Length} method records decode";
+            return false;
+        }
+
+        private bool IsMethodRecord(BinaryReader reader, byte[] operands, int end, ModuleDefinition module)
+        {
+            bool Skip(long count)
+            {
+                if (count < 0 || count > end - reader.BaseStream.Position)
+                    return false;
+                for (var i = 0L; i < count; i++)
+                    if (!TryReadEncodedInt(reader, out _))
+                        return false;
+                return true;
+            }
+
+            if (!TryReadEncodedInt(reader, out var token) ||
+                !(module.TryLookupMember(token, out var member) && member is IMethodDescriptor) ||
+                !TryReadEncodedInt(reader, out var locals) ||
+                !TryReadEncodedInt(reader, out var handlers) ||
+                !TryReadEncodedInt(reader, out var instructions) ||
+                !Skip(locals) || !Skip(handlers * 6L) || instructions < 0)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < instructions; i++)
+            {
+                if (reader.BaseStream.Position >= end)
+                    return false;
+
+                switch (operands[reader.ReadByte()])
+                {
+                    case 0:
+                        break;
+                    case 1:
+                        if (!Skip(1))
+                            return false;
+                        break;
+                    case 2:
+                    case 4:
+                        reader.BaseStream.Position += 8;
+                        break;
+                    case 3:
+                        reader.BaseStream.Position += 4;
+                        break;
+                    case 5:
+                        if (!TryReadEncodedInt(reader, out var targets) || !Skip(targets))
+                            return false;
+                        break;
+                    default:
+                        return false;
+                }
+            }
+
+            return reader.BaseStream.Position == end;
+        }
+
         public int ReadEncryptedByte()
         {
             if (Reader == null)
@@ -336,6 +416,8 @@ namespace Krypton.Core.Parser
             var num3 = 0;
             for (;;)
             {
+                if (num3 > 3)
+                    throw new DevirtualizationException("Invalid encrypted LEB128 integer encoding.");
                 var num4 = (uint)reader.ReadByte();
                 num |= (num4 & 127U) << (7 * num3 + 6);
                 if (num4 < 128U) break;

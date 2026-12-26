@@ -42,7 +42,7 @@ namespace Krypton.Core.PatternMatching.Patterns
             if (!TryGetCallDescriptor(instruction, out var descriptor))
                 return false;
 
-            var roots = ResolveCandidateMethods(caller?.Module, descriptor).ToList();
+            var roots = ResolveCandidateMethods(caller?.DeclaringModule, descriptor).ToList();
             if (roots.Count == 0)
                 return false;
 
@@ -51,7 +51,7 @@ namespace Krypton.Core.PatternMatching.Patterns
             for (var i = 0; i < roots.Count; i++)
             {
                 if (MethodContainsOpCodeRecursive(
-                        caller?.Module ?? roots[i].Module,
+                        caller?.DeclaringModule ?? roots[i].DeclaringModule,
                         roots[i],
                         code,
                         0,

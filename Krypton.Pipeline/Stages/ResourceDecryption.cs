@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using AsmResolver.DotNet;
+using AsmResolver.DotNet.Signatures;
 using AsmResolver.DotNet.Code.Cil;
 using AsmResolver.PE.DotNet.Cil;
 using Krypton.Core;
@@ -77,29 +78,25 @@ namespace Krypton.Pipeline.Stages
                 if (cipherBytes == null || cipherBytes.Length < 32)
                     continue;
 
-                byte[] plainBytes = null;
-                foreach (var (key, iv) in candidateKeys)
-                {
-                    plainBytes = TryAesDecrypt(cipherBytes, key, iv);
-                    if (plainBytes != null)
-                        break;
-                }
+                // Valid padding alone is no proof: a wrong key passes it about once in 256
+                // tries. Only output that also decompresses or carries a known header counts.
+                var finalBytes = candidateKeys
+                    .SelectMany(k => TryAesDecrypt(cipherBytes, k.Key, k.IV))
+                    .Select(AcceptPlaintext)
+                    .FirstOrDefault(b => b != null);
 
-                if (plainBytes == null)
+                if (finalBytes == null)
                 {
                     ctx.Options.Logger.Info($"ResourceDecryption: could not decrypt '{resourceName}' — key not matched.");
                     continue;
                 }
-
-                // Decompress (DEFLATE).
-                var decompressed = TryDeflateDecompress(plainBytes);
-                var finalBytes = decompressed ?? plainBytes;
 
                 resource.EmbeddedDataSegment = new AsmResolver.DataSegment(finalBytes);
                 decrypted++;
                 ctx.Options.Logger.Info($"ResourceDecryption: restored '{resourceName}' ({finalBytes.Length} bytes).");
             }
 
+            ctx.RecoveredItemCount += decrypted;
             if (decrypted > 0)
                 ctx.Options.Logger.Info($"ResourceDecryption: {decrypted}/{encryptedResourceNames.Count} resource(s) decrypted and restored.");
         }
@@ -214,21 +211,45 @@ namespace Krypton.Pipeline.Stages
 
         // ── Decryption ─────────────────────────────────────────────────────────────
 
-        private static byte[] TryAesDecrypt(byte[] data, byte[] key, byte[] iv)
+        // Some NET Reactor variants prepend the IV as the first 16 bytes of the resource,
+        // so both the provided IV and the embedded one are candidates.
+        private static IEnumerable<byte[]> TryAesDecrypt(byte[] data, byte[] key, byte[] iv)
         {
-            // Some NET Reactor variants prepend the IV as the first 16 bytes of the resource.
-            // Try both the provided IV and the first 16 bytes of the cipher data.
             var result = TryAesDecryptCore(data, key, iv);
             if (result != null)
-                return result;
+                yield return result;
 
             if (data.Length >= 32)
             {
-                var embeddedIv = new byte[16];
-                Array.Copy(data, 0, embeddedIv, 0, 16);
-                result = TryAesDecryptCore(data, key, embeddedIv, offset: 16);
+                result = TryAesDecryptCore(data, key, data.Take(16).ToArray(), offset: 16);
+                if (result != null)
+                    yield return result;
             }
-            return result;
+        }
+
+        internal static byte[] AcceptPlaintext(byte[] plain)
+        {
+            var inflated = TryDeflateDecompress(plain);
+            // Deflate never grows data by more than a few bytes per block, so output that is
+            // shorter than its input is a lucky early end marker, not a real stream.
+            if (inflated != null && inflated.Length + 64 >= plain.Length)
+                return inflated;
+            return HasKnownHeader(plain) ? plain : null;
+        }
+
+        private static bool HasKnownHeader(byte[] data)
+        {
+            var headers = new[]
+            {
+                new byte[] { 0xCE, 0xCA, 0xEF, 0xBE },       // .resources
+                new byte[] { (byte) 'M', (byte) 'Z' },
+                new byte[] { (byte) 'P', (byte) 'K', 3, 4 },
+                new byte[] { 0x89, (byte) 'P', (byte) 'N', (byte) 'G' },
+                new byte[] { (byte) 'G', (byte) 'I', (byte) 'F', (byte) '8' },
+                new byte[] { 0xFF, 0xD8, 0xFF },             // JPEG
+                new byte[] { (byte) '<', (byte) '?', (byte) 'x', (byte) 'm', (byte) 'l' }
+            };
+            return headers.Any(h => data.Length > h.Length && data.Take(h.Length).SequenceEqual(h));
         }
 
         private static byte[] TryAesDecryptCore(byte[] data, byte[] key, byte[] iv, int offset = 0)

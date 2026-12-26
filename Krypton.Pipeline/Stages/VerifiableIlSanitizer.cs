@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AsmResolver.DotNet;
+using AsmResolver.DotNet.Signatures;
 using AsmResolver.DotNet.Code.Cil;
 using AsmResolver.PE.DotNet.Cil;
 using Krypton.Core;
@@ -573,7 +574,7 @@ namespace Krypton.Pipeline.Stages
             if (owner == null || source == null)
                 return null;
 
-            var clone = new CilMethodBody(owner)
+            var clone = new CilMethodBody()
             {
                 InitializeLocals = source.InitializeLocals,
                 MaxStack = source.MaxStack,

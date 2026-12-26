@@ -41,6 +41,12 @@ namespace Krypton.Core
         public ISet<int> AnchoredOpcodes { get; } = new HashSet<int>();
         public IDictionary<int, OpcodeMappingConfidence> OpcodeConfidence { get; set; }
         public int ReplacedMethodCount { get; set; }
+
+        // Hidden calls, strings and resources recovered outside the VM pipeline.
+        public int RecoveredItemCount { get; set; }
+
+        // Changes made by PostDeobfuscation: names, control flow, inlined constants.
+        public int CleanedItemCount { get; set; }
         public IResourceReader ResourceReader { get; set; }
         public IList<IResourceReader> ResourceReaders { get; set; }
         public IDispatcherLocator DispatcherLocator { get; set; }

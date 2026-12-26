@@ -63,7 +63,8 @@ namespace Krypton.Pipeline.Stages
             DevirtualizationCtx ctx,
             IDictionary<int, HashSet<VMOpCode>> candidates,
             IReadOnlyCollection<string> targetFragments,
-            long nodeBudget = MaxNodes)
+            long nodeBudget = MaxNodes,
+            long maxFeasible = MaxFeasible)
         {
             var result = new JointSolverResult();
             if (ctx?.VirtualizedMethods == null)
@@ -157,7 +158,7 @@ namespace Krypton.Pipeline.Stages
             {
                 if (capped)
                     return;
-                if (explored >= nodeBudget || feasible >= MaxFeasible)
+                if (explored >= nodeBudget || feasible >= maxFeasible)
                 {
                     capped = true;
                     return;

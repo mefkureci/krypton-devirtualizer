@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Krypton.Core;
+using Krypton.Core.Architecture;
 using Krypton.Core.Payload;
 using Krypton.Core.Parser;
 
@@ -13,9 +14,19 @@ namespace Krypton.Pipeline.Stages
 
         public void Run(DevirtualizationCtx Ctx)
         {
-            var resourceData = ReadResourceData(Ctx);
-            if (resourceData == null)
-                throw new DevirtualizationException("Could not parse any VM resource payload.");
+            VmResourceData resourceData;
+            try
+            {
+                resourceData = ReadResourceData(Ctx);
+            }
+            catch (DevirtualizationException)
+            {
+                // Reactor also ships without the VM. NecroBit, hidden calls, strings and
+                // resources do not need it, so only the VM stages are skipped.
+                Ctx.VirtualizedMethods = new List<VMMethod>();
+                Ctx.Options.Logger.Warning("No VM payload found; continuing without the VM stages.");
+                return;
+            }
 
             Ctx.ResourceData = resourceData;
             Ctx.Parser = resourceData.LegacyParser;

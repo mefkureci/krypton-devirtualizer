@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AsmResolver.DotNet;
+using AsmResolver.DotNet.Signatures;
 using AsmResolver.DotNet.Code.Cil;
 using AsmResolver.PE.DotNet.Cil;
 using Krypton.Core;
@@ -37,11 +38,38 @@ namespace Krypton.Pipeline.Stages
             var worklist = new BoundedStateWorklist(instructions.Count, MaxStatesPerInstruction);
             worklist.TryEnqueue(0, 0);
 
+            // A catch handler is also a control-flow entry point. The CLR places the
+            // caught exception on its evaluation stack, whereas finally/fault handlers
+            // start empty. This exposes a missing Pop/Stloc at a handler entry.
+            foreach (var handler in body.ExceptionHandlers)
+            {
+                if (handler?.HandlerStart == null ||
+                    !TryGetTargetIndex(handler.HandlerStart, instructionIndexByInstruction, out var handlerStart))
+                {
+                    continue;
+                }
+
+                // Filter code and the handler it guards both start with the exception too.
+                var isFilter = handler.HandlerType == CilExceptionHandlerType.Filter;
+                var handlerDepth = isFilter || handler.HandlerType == CilExceptionHandlerType.Exception ? 1 : 0;
+                worklist.TryEnqueue(handlerStart, handlerDepth);
+                if (isFilter &&
+                    TryGetTargetIndex(handler.FilterStart, instructionIndexByInstruction, out var filterStart))
+                {
+                    worklist.TryEnqueue(filterStart, 1);
+                }
+            }
+
             while (worklist.TryDequeue(out var index, out var depth))
             {
                 var instruction = instructions[index];
-                if (!TryGetStackEffect(vmMethod, instruction, out var pop, out var push))
+                if (!TryGetStackEffect(vmMethod, body, instruction, out var pop, out var push))
+                {
+                    // Stopping quietly here would hide every later error on this path and
+                    // make a wrong opcode look better than the right one.
+                    RegisterIssue(result, artifact.InstructionOrigins, index, $"unknown stack effect at il-index {index}: op={instruction.OpCode.Code}");
                     continue;
+                }
 
                 var effectiveDepth = depth;
                 if (effectiveDepth < pop)
@@ -69,6 +97,7 @@ namespace Krypton.Pipeline.Stages
                 switch (code)
                 {
                     case CilCode.Br:
+                    case CilCode.Br_S:
                     {
                         if (!TryGetTargetIndex(instruction.Operand, instructionIndexByInstruction, out var target))
                         {
@@ -80,6 +109,7 @@ namespace Krypton.Pipeline.Stages
                         break;
                     }
                     case CilCode.Leave:
+                    case CilCode.Leave_S:
                     {
                         if (!TryGetTargetIndex(instruction.Operand, instructionIndexByInstruction, out var target))
                         {
@@ -87,19 +117,20 @@ namespace Krypton.Pipeline.Stages
                             break;
                         }
 
+                        if (nextDepth != 0)
+                        {
+                            RegisterIssue(
+                                result,
+                                artifact.InstructionOrigins,
+                                index,
+                                $"non-empty stack at leave il-index {index}: depth={nextDepth}");
+                        }
+
                         QueueSuccessor(worklist, artifact, result, index, target, 0);
                         break;
                     }
-                    case CilCode.Brtrue:
-                    case CilCode.Brfalse:
-                    case CilCode.Blt_Un:
-                    case CilCode.Bge_Un:
-                    case CilCode.Blt:
-                    case CilCode.Bgt:
-                    case CilCode.Ble:
-                    case CilCode.Bge:
-                    case CilCode.Beq:
-                    case CilCode.Bne_Un:
+                    case var _ when code != CilCode.Switch &&
+                                    instruction.OpCode.FlowControl == CilFlowControl.ConditionalBranch:
                     {
                         if (!TryGetTargetIndex(instruction.Operand, instructionIndexByInstruction, out var target))
                         {
@@ -134,7 +165,20 @@ namespace Krypton.Pipeline.Stages
                         break;
                     }
                     case CilCode.Ret:
+                        if (depth != pop)
+                        {
+                            RegisterIssue(
+                                result,
+                                artifact.InstructionOrigins,
+                                index,
+                                $"invalid stack depth at ret il-index {index}: depth={depth}, expected={pop}");
+                        }
+                        break;
                     case CilCode.Endfinally:
+                    case CilCode.Endfilter:
+                    case CilCode.Throw:
+                    case CilCode.Rethrow:
+                    case CilCode.Jmp:
                         break;
                     default:
                         EnqueueFallThrough(worklist, artifact, result, index, nextDepth, instructions.Count);
@@ -170,8 +214,10 @@ namespace Krypton.Pipeline.Stages
             int count)
         {
             var next = sourceIndex + 1;
-            if (next >= 0 && next < count)
+            if (next < count)
                 QueueSuccessor(worklist, artifact, result, sourceIndex, next, depth);
+            else
+                RegisterIssue(result, artifact.InstructionOrigins, sourceIndex, $"control flow runs off the method end at il-index {sourceIndex}");
         }
 
         private static void QueueSuccessor(
@@ -240,158 +286,18 @@ namespace Krypton.Pipeline.Stages
                 result.Messages.Add(message);
         }
 
-        private static bool TryGetStackEffect(VMMethod vmMethod, CilInstruction instruction, out int pop, out int push)
+        private static bool TryGetStackEffect(
+            VMMethod vmMethod, CilMethodBody body, CilInstruction instruction, out int pop, out int push)
         {
             pop = 0;
             push = 0;
 
             switch (instruction.OpCode.Code)
             {
-                case CilCode.Nop:
-                case CilCode.Constrained:
-                    return true;
-
-                case CilCode.Ldarg:
-                case CilCode.Ldarg_0:
-                case CilCode.Ldarg_1:
-                case CilCode.Ldarg_2:
-                case CilCode.Ldarg_3:
-                case CilCode.Ldloc:
-                case CilCode.Ldloca:
-                case CilCode.Ldloc_0:
-                case CilCode.Ldloc_1:
-                case CilCode.Ldloc_2:
-                case CilCode.Ldloc_3:
-                case CilCode.Ldc_I4:
-                case CilCode.Ldc_I4_M1:
-                case CilCode.Ldc_I4_0:
-                case CilCode.Ldc_I4_1:
-                case CilCode.Ldc_I4_2:
-                case CilCode.Ldc_I4_3:
-                case CilCode.Ldc_I4_4:
-                case CilCode.Ldc_I4_5:
-                case CilCode.Ldc_I4_6:
-                case CilCode.Ldc_I4_7:
-                case CilCode.Ldc_I4_8:
-                case CilCode.Ldc_I8:
-                case CilCode.Ldc_R4:
-                case CilCode.Ldc_R8:
-                case CilCode.Ldstr:
-                case CilCode.Ldnull:
-                case CilCode.Ldtoken:
-                case CilCode.Ldsfld:
-                case CilCode.Ldsflda:
-                    push = 1;
-                    return true;
-
-                case CilCode.Stloc:
-                case CilCode.Stloc_0:
-                case CilCode.Stloc_1:
-                case CilCode.Stloc_2:
-                case CilCode.Stloc_3:
-                case CilCode.Pop:
-                case CilCode.Stsfld:
-                    pop = 1;
-                    return true;
-
-                case CilCode.Dup:
-                    pop = 1;
-                    push = 2;
-                    return true;
-
-                case CilCode.Br:
+                // The opcode table says "clears the stack" (-1) for these; the caller checks the depth.
                 case CilCode.Leave:
+                case CilCode.Leave_S:
                 case CilCode.Endfinally:
-                    return true;
-
-                case CilCode.Brtrue:
-                case CilCode.Brfalse:
-                case CilCode.Switch:
-                    pop = 1;
-                    return true;
-
-                case CilCode.Blt_Un:
-                case CilCode.Bge_Un:
-                case CilCode.Blt:
-                case CilCode.Bgt:
-                case CilCode.Ble:
-                case CilCode.Bge:
-                case CilCode.Beq:
-                case CilCode.Bne_Un:
-                    pop = 2;
-                    return true;
-
-                case CilCode.Add:
-                case CilCode.Ceq:
-                case CilCode.Sub:
-                case CilCode.Xor:
-                case CilCode.Shl:
-                case CilCode.Shr:
-                    pop = 2;
-                    push = 1;
-                    return true;
-
-                case CilCode.Neg:
-                case CilCode.Not:
-                case CilCode.Conv_I4:
-                case CilCode.Conv_I8:
-                case CilCode.Conv_U1:
-                case CilCode.Ldlen:
-                case CilCode.Unbox_Any:
-                case CilCode.Isinst:
-                case CilCode.Castclass:
-                case CilCode.Ldflda:
-                case CilCode.Box:
-                case CilCode.Ldind_I1:
-                case CilCode.Ldind_U1:
-                case CilCode.Ldind_I2:
-                case CilCode.Ldind_U2:
-                case CilCode.Ldind_I4:
-                case CilCode.Ldind_U4:
-                case CilCode.Ldind_I8:
-                case CilCode.Ldind_R4:
-                case CilCode.Ldind_R8:
-                case CilCode.Ldind_I:
-                case CilCode.Ldobj:
-                    pop = 1;
-                    push = 1;
-                    return true;
-
-                case CilCode.Newarr:
-                    pop = 1;
-                    push = 1;
-                    return true;
-
-                case CilCode.Ldelema:
-                case CilCode.Ldelem_Ref:
-                case CilCode.Ldelem_U1:
-                    pop = 2;
-                    push = 1;
-                    return true;
-
-                case CilCode.Stind_I1:
-                case CilCode.Stind_I2:
-                case CilCode.Stind_I4:
-                case CilCode.Stind_I8:
-                case CilCode.Stind_R4:
-                case CilCode.Stind_R8:
-                case CilCode.Stind_I:
-                case CilCode.Stobj:
-                    pop = 2;
-                    return true;
-
-                case CilCode.Stelem_Ref:
-                case CilCode.Stelem_I1:
-                    pop = 3;
-                    return true;
-
-                case CilCode.Ldfld:
-                    pop = 1;
-                    push = 1;
-                    return true;
-
-                case CilCode.Stfld:
-                    pop = 2;
                     return true;
 
                 case CilCode.Call:
@@ -424,7 +330,17 @@ namespace Krypton.Pipeline.Stages
                     return true;
 
                 default:
-                    return false;
+                    // Everything else has a fixed effect that the opcode itself declares.
+                    try
+                    {
+                        pop = instruction.GetStackPopCount(body);
+                        push = instruction.GetStackPushCount();
+                        return pop >= 0;
+                    }
+                    catch (ArgumentException)
+                    {
+                        return false;
+                    }
             }
         }
     }

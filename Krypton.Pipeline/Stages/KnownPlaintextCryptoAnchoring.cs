@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
 using AsmResolver.DotNet;
+using AsmResolver.DotNet.Signatures;
 using Krypton.Core;
 using Krypton.Core.Architecture;
 

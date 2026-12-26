@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using AsmResolver.DotNet;
+using AsmResolver.DotNet.Signatures;
 using Krypton.Core;
 using Krypton.Core.Architecture;
 
@@ -26,6 +27,7 @@ namespace Krypton.Pipeline.Stages
         private const int MaxRounds = 4;
         private const int MaxOracleCandidates = 256;
         private const int MaxOracleInstructions = 128;
+        private const long MaxOracleSearchNodes = 5_000_000L;
 
         private sealed class OracleOutcome
         {
@@ -33,6 +35,7 @@ namespace Krypton.Pipeline.Stages
             public string ObservedValue { get; set; }
             public string ObservedError { get; set; }
             public List<int> MatchingCandidates { get; set; }
+            public List<int> InconclusiveCandidates { get; set; }
             public int Evaluated { get; set; }
         }
 
@@ -54,7 +57,7 @@ namespace Krypton.Pipeline.Stages
             var originalPath = ctx.Options?.FilePath;
             if (string.IsNullOrWhiteSpace(originalPath) || !File.Exists(originalPath))
                 return;
-            if (RunnerInvoker.FindExecutable() == null)
+            if (!RunnerInvoker.CanExecute(ctx))
                 return;
 
             var total = 0;
@@ -86,7 +89,12 @@ namespace Krypton.Pipeline.Stages
             var plans = new List<(VMMethod Method, List<IReadOnlyDictionary<int, VMOpCode>> Assignments)>();
             foreach (var method in SelectOracleMethods(ctx))
             {
-                var joint = TargetedJointSolver.Solve(ctx, candidates, new[] { "key:" + method.MethodKey });
+                var joint = TargetedJointSolver.Solve(
+                    ctx,
+                    candidates,
+                    new[] { "key:" + method.MethodKey },
+                    MaxOracleSearchNodes,
+                    MaxOracleCandidates + 1);
                 if (!joint.Exhaustive || joint.FeasibleAssignments.Count == 0)
                     continue;
 
@@ -135,7 +143,10 @@ namespace Krypton.Pipeline.Stages
                     continue;
                 }
 
+                // A candidate the interpreter could not judge may still be the right one, so a
+                // byte is proven only if those candidates agree on it as well.
                 var survivors = outcome.MatchingCandidates
+                    .Concat(outcome.InconclusiveCandidates ?? new List<int>())
                     .Where(i => i >= 0 && i < assignments.Count)
                     .Select(i => assignments[i])
                     .ToList();
@@ -145,7 +156,8 @@ namespace Krypton.Pipeline.Stages
 
                 ctx.Options.Logger.Info(
                     $"Return-value oracle: MethodKey {method.MethodKey} returns \"{outcome.ObservedValue}\"; " +
-                    $"{survivors.Count} of {outcome.Evaluated} candidate(s) reproduce it.");
+                    $"{outcome.MatchingCandidates.Count} of {outcome.Evaluated} candidate(s) reproduce it, " +
+                    $"{outcome.InconclusiveCandidates?.Count ?? 0} could not be judged.");
 
                 foreach (var vmByte in survivors[0].Keys)
                 {
@@ -334,13 +346,7 @@ namespace Krypton.Pipeline.Stages
             }
 
             if (!RunnerInvoker.Invoke(
-                    "--eval-vm-candidates",
-                    originalPath,
-                    outPath,
-                    "ReturnOracle",
-                    _ => { },
-                    line => ctx.Options.Logger.Warning(line),
-                    new[] { planPath }))
+                    ctx, "--eval-vm-candidates", outPath, "ReturnOracle", new[] { planPath }, logOutput: false))
             {
                 return null;
             }

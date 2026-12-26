@@ -16,6 +16,13 @@ namespace Krypton.Core.Architecture
         public int MethodKey { get; set; }
         public VMBody MethodBody { get; set; }
         public CilMethodBody RecompiledBody { get; set; }
+
+        // Set when the VM record could not be decoded; the body is then empty.
+        public string DecodeError { get; set; }
+
+        // Stack problems found in the recompiled body, or null when it was not checked.
+        public int? CilIssueCount { get; set; }
+        public int? DnlibIssueCount { get; set; }
     }
 
     public class VMBody

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using AsmResolver.DotNet;
+using AsmResolver.DotNet.Signatures;
 using AsmResolver.DotNet.Code.Cil;
 using AsmResolver.PE.DotNet.Cil;
 using Krypton.Core;
@@ -85,6 +86,7 @@ namespace Krypton.Pipeline.Stages
                 ctx.Options.Logger.Info($"StringDecryption: patched {patched} call site(s).");
             }
 
+            ctx.RecoveredItemCount += totalPatched;
             if (totalPatched > 0)
                 ctx.Options.Logger.Info($"StringDecryption: total {totalPatched} string(s) inlined.");
         }
@@ -103,6 +105,40 @@ namespace Krypton.Pipeline.Stages
         // The shape is recognised here; the decoded values come from evidence captured
         // against the live original, keyed by (key field, folded constant). Nothing is
         // rewritten unless the shape matches AND the pair is present in that evidence.
+        public static bool TryFindKeyedDecoder(
+            IEnumerable<MethodDefinition> methods, out uint singletonToken, out uint decoderToken)
+        {
+            var best = methods
+                .Where(m => m?.CilMethodBody != null)
+                .SelectMany(m =>
+                {
+                    var il = m.CilMethodBody.Instructions;
+                    return Enumerable.Range(0, Math.Max(0, il.Count - 3))
+                        .Where(i => il[i].OpCode.Code == CilCode.Ldsfld &&
+                                    il[i + 1].OpCode.Code == CilCode.Ldfld &&
+                                    il[i + 2].OpCode.Code == CilCode.Xor &&
+                                    il[i + 3].OpCode.Code == CilCode.Call &&
+                                    IsInt32ToString(il[i + 3].Operand as IMethodDescriptor))
+                        .Select(i => (Singleton: TokenOf(il[i].Operand), Decoder: TokenOf(il[i + 3].Operand)));
+                })
+                .Where(p => p.Singleton != 0 && p.Decoder != 0)
+                .GroupBy(p => p)
+                .OrderByDescending(g => g.Count())
+                .FirstOrDefault();
+
+            (singletonToken, decoderToken) = best?.Key ?? default;
+            return best != null;
+        }
+
+        private static bool IsInt32ToString(IMethodDescriptor method)
+        {
+            var signature = method?.Signature;
+            return signature != null && !signature.HasThis &&
+                   signature.ParameterTypes.Count == 1 &&
+                   signature.ParameterTypes[0].FullName == "System.Int32" &&
+                   signature.ReturnType.FullName == "System.String";
+        }
+
         public static int InlineKeyedDecoderCalls(
             IEnumerable<MethodDefinition> methods,
             uint singletonToken,

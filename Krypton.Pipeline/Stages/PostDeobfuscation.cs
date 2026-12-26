@@ -1,10 +1,10 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using AsmResolver.DotNet;
+using AsmResolver.DotNet.Signatures;
 using AsmResolver.DotNet.Code.Cil;
-using AsmResolver.DotNet.Signatures.Types;
 using AsmResolver.PE.DotNet.Cil;
 using Krypton.Core;
 
@@ -168,6 +168,7 @@ namespace Krypton.Pipeline.Stages
                 }
             }
 
+            ctx.CleanedItemCount += cleaned + safeCflowCleaned + reactorCleaned;
             if (cleaned > 0)
                 ctx.Options.Logger.Info($"Post-deobf simplified {cleaned} instruction(s).");
             if (safeCflowCleaned > 0)
@@ -1225,6 +1226,7 @@ namespace Krypton.Pipeline.Stages
                 renamed++;
             }
 
+            ctx.CleanedItemCount += renamed;
             if (renamed > 0)
                 ctx.Options.Logger.Info($"Post-deobf renamed {renamed} trivial wrapper method(s).");
         }
@@ -1291,6 +1293,7 @@ namespace Krypton.Pipeline.Stages
                 }
             }
 
+            ctx.CleanedItemCount += replaced;
             if (replaced > 0)
                 ctx.Options.Logger.Info($"Post-deobf inlined {replaced} trivial wrapper call(s).");
         }
@@ -1380,6 +1383,7 @@ namespace Krypton.Pipeline.Stages
                 }
             }
 
+            ctx.CleanedItemCount += replaced;
             if (replaced > 0)
                 ctx.Options.Logger.Info($"Post-deobf resolved {replaced} delegate invoke call(s) from {targets.Count} mapped field(s).");
             else
@@ -2217,7 +2221,7 @@ namespace Krypton.Pipeline.Stages
                 return types;
 
             if (!method.IsStatic)
-                types.Add(new TypeDefOrRefSignature(method.DeclaringType));
+                types.Add(new TypeDefOrRefSignature(method.DeclaringType, method.DeclaringType.IsValueTypeOrDefault()));
 
             foreach (var parameterType in method.Signature.ParameterTypes)
                 types.Add(parameterType);
@@ -2420,6 +2424,7 @@ namespace Krypton.Pipeline.Stages
                 }
             }
 
+            ctx.CleanedItemCount += renamed;
             if (renamed > 0)
                 ctx.Options.Logger.Info($"Post-deobf renamed {renamed} obfuscated member(s).");
         }
@@ -2549,6 +2554,7 @@ namespace Krypton.Pipeline.Stages
                 }
             }
 
+            ctx.CleanedItemCount += replaced;
             if (replaced > 0)
                 ctx.Options.Logger.Info($"Post-deobf inlined {replaced} constant string call(s).");
         }
@@ -2699,7 +2705,7 @@ namespace Krypton.Pipeline.Stages
 
             if (runMethod != null && formCtor != null)
             {
-                var newBody = new CilMethodBody(entry);
+                var newBody = new CilMethodBody();
                 var newInstr = newBody.Instructions;
 
                 if (enableStyles != null)
@@ -2716,6 +2722,7 @@ namespace Krypton.Pipeline.Stages
                 newInstr.Add(new CilInstruction(CilOpCodes.Ret));
 
                 entry.CilMethodBody = newBody;
+                ctx.CleanedItemCount++;
                 ctx.Options.Logger.Info("Post-deobf simplified entry point.");
                 return;
             }
@@ -2723,6 +2730,7 @@ namespace Krypton.Pipeline.Stages
             if (TryBuildWrapperEntryPoint(module, entry, out var wrapperBody))
             {
                 entry.CilMethodBody = wrapperBody;
+                ctx.CleanedItemCount++;
                 ctx.Options.Logger.Info("Post-deobf simplified entry point (wrapper cleanup).");
             }
         }
@@ -2830,6 +2838,7 @@ namespace Krypton.Pipeline.Stages
                     simplified++;
             }
 
+            ctx.CleanedItemCount += simplified;
             if (simplified > 0)
                 ctx.Options.Logger.Info($"Post-deobf simplified {simplified} static constructor(s).");
         }
@@ -2919,7 +2928,7 @@ namespace Krypton.Pipeline.Stages
 
             var corlib = module.CorLibTypeFactory;
             var arrayType = new SzArrayTypeSignature(corlib.Byte);
-            var newBody = new CilMethodBody(cctor);
+            var newBody = new CilMethodBody();
             newBody.InitializeLocals = true;
             var local = new CilLocalVariable(arrayType);
             newBody.LocalVariables.Add(local);
@@ -3041,6 +3050,7 @@ namespace Krypton.Pipeline.Stages
                 }
             }
 
+            ctx.CleanedItemCount += cleanedMethods;
             if (cleanedMethods > 0)
                 ctx.Options.Logger.Info($"Post-deobf applied dnSpy stack cleanup to {cleanedMethods} method(s) ({totalTouched} change(s)).");
             else
@@ -3345,7 +3355,7 @@ namespace Krypton.Pipeline.Stages
             }
 
             // Create wrapper body for target.
-            var wrapper = new CilMethodBody(target);
+            var wrapper = new CilMethodBody();
             var instr = wrapper.Instructions;
             for (int i = 0; i < target.Signature.ParameterTypes.Count; i++)
             {
@@ -3355,6 +3365,7 @@ namespace Krypton.Pipeline.Stages
             instr.Add(new CilInstruction(CilOpCodes.Ret));
             target.CilMethodBody = wrapper;
 
+            ctx.CleanedItemCount++;
             ctx.Options.Logger.Info($"Post-deobf rewrapped big method {target.FullName} -> {helper.Name}.");
         }
 
@@ -3428,7 +3439,7 @@ namespace Krypton.Pipeline.Stages
             if (runWrapper == null || runField == null)
                 return false;
 
-            body = new CilMethodBody(entry);
+            body = new CilMethodBody();
             var instr = body.Instructions;
 
             if (enableWrapper != null && enableField != null)

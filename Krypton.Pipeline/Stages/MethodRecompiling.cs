@@ -7,8 +7,8 @@ using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Text;
 using AsmResolver.DotNet;
+using AsmResolver.DotNet.Signatures;
 using AsmResolver.DotNet.Code.Cil;
-using AsmResolver.DotNet.Signatures.Types;
 using AsmResolver.PE.DotNet.Cil;
 using Krypton.Core;
 using Krypton.Core.Architecture;
@@ -35,6 +35,9 @@ namespace Krypton.Pipeline.Stages
             var lowerer = Ctx.CilLowerer ?? this;
             foreach (var method in Ctx.VirtualizedMethods)
             {
+                if (method.DecodeError != null)
+                    continue;
+
                 var unknownCount = method.MethodBody.Instructions.Count(q => !q.IsResolved);
                 if (unknownCount > 0)
                 {
@@ -95,7 +98,7 @@ namespace Krypton.Pipeline.Stages
                 Environment.GetEnvironmentVariable("KRYPTON_RELAX_STACK_VALIDATION"),
                 "1",
                 StringComparison.Ordinal);
-            var body = new CilMethodBody(vmMethod.Parent)
+            var body = new CilMethodBody()
             {
                 InitializeLocals = true,
                 ComputeMaxStackOnBuild = !relaxStackValidation,
@@ -711,7 +714,7 @@ namespace Krypton.Pipeline.Stages
                 return signature;
 
             if (descriptor is ITypeDefOrRef typeDefOrRef)
-                return new TypeDefOrRefSignature(typeDefOrRef);
+                return new TypeDefOrRefSignature(typeDefOrRef, typeDefOrRef.IsValueTypeOrDefault());
 
             return ctx.Module.CorLibTypeFactory.Object;
         }
@@ -750,14 +753,14 @@ namespace Krypton.Pipeline.Stages
                     var elementType = ResolveTypeFromToken(ctx, producer.Operand);
                     return elementType == null
                         ? null
-                        : new SzArrayTypeSignature(new TypeDefOrRefSignature(elementType));
+                        : new SzArrayTypeSignature(new TypeDefOrRefSignature(elementType, elementType.IsValueTypeOrDefault()));
                 }
                 case VMOpCode.Unbox_Any:
                 case VMOpCode.Isinst:
                 case VMOpCode.Castclass:
                 {
                     var targetType = ResolveTypeFromToken(ctx, producer.Operand);
-                    return targetType == null ? null : new TypeDefOrRefSignature(targetType);
+                    return targetType == null ? null : new TypeDefOrRefSignature(targetType, targetType.IsValueTypeOrDefault());
                 }
                 case VMOpCode.Box:
                     return ctx.Module.CorLibTypeFactory.Object;
@@ -766,7 +769,7 @@ namespace Krypton.Pipeline.Stages
                     var descriptor = ResolveMethodDescriptor(ctx, producer.Operand) as IMethodDefOrRef;
                     if (descriptor?.DeclaringType == null)
                         return null;
-                    return new TypeDefOrRefSignature(descriptor.DeclaringType);
+                    return new TypeDefOrRefSignature(descriptor.DeclaringType, descriptor.DeclaringType.IsValueTypeOrDefault());
                 }
                 case VMOpCode.Call:
                 case VMOpCode.Callvirt:
@@ -973,7 +976,7 @@ namespace Krypton.Pipeline.Stages
                 case VMOpCode.Stfld:
                     return new CilInstruction(CilOpCodes.Stfld, ResolveFieldDescriptor(ctx, instruction.Operand));
                 case VMOpCode.Ldc_I4:
-                    return BuildLdcI4Instruction(ctx, instruction.Operand);
+                    return BuildLdcI4Instruction(ctx, vmMethod, instruction);
                 case VMOpCode.Ldc_I8:
                     return new CilInstruction(CilOpCodes.Ldc_I8, Convert.ToInt64(instruction.Operand));
                 case VMOpCode.Ldc_R4:
@@ -3833,11 +3836,15 @@ namespace Krypton.Pipeline.Stages
         // Ldc_I4 emits a constant at the sites that meant a handle, which is how a
         // rebuilt program ends up failing inside the protection's own runtime.
         //
-        // Only a type, field or method counts. Small integers do address rows of
-        // other metadata tables, and those must stay the constants they are.
-        private CilInstruction BuildLdcI4Instruction(DevirtualizationCtx ctx, object operand)
+        // Resolving is not enough: 0x0100007F is both 127.0.0.1 and a TypeRef token. The
+        // value is a handle only when the instruction that consumes it wants a handle.
+        private CilInstruction BuildLdcI4Instruction(
+            DevirtualizationCtx ctx, VMMethod vmMethod, VMInstruction instruction)
         {
-            var value = Convert.ToInt32(operand);
+            var value = Convert.ToInt32(instruction.Operand);
+            if (!IsConsumedAsHandle(ctx, vmMethod, instruction))
+                return new CilInstruction(CilOpCodes.Ldc_I4, value);
+
             switch (TryLookupMember(ctx, value))
             {
                 case ITypeDefOrRef type:
@@ -3850,6 +3857,80 @@ namespace Krypton.Pipeline.Stages
                     return new CilInstruction(CilOpCodes.Ldc_I4, value);
             }
         }
+
+        // Follows the pushed value forward through straight-line code to its consumer.
+        internal static bool IsConsumedAsHandle(
+            DevirtualizationCtx ctx, VMMethod vmMethod, VMInstruction producer)
+        {
+            var instructions = vmMethod.MethodBody.Instructions;
+            var above = 0; // values pushed on top of ours
+            for (var i = instructions.IndexOf(producer) + 1; i > 0 && i < instructions.Count; i++)
+            {
+                var current = instructions[i];
+                if (!current.IsResolved || !VMOpCodeCatalog.TryGet(current.OpCode, out var descriptor) ||
+                    descriptor.Flow != VMFlowKind.Next && descriptor.Flow != VMFlowKind.Prefix)
+                {
+                    return false;
+                }
+
+                int pop, push;
+                if (descriptor.TokenKind == VMMetadataTokenKind.Method)
+                {
+                    var method = LookupOperand(ctx, current) as IMethodDescriptor;
+                    var signature = method?.Signature ?? method?.Resolve()?.Signature;
+                    if (signature == null)
+                        return false;
+
+                    var parameters = signature.ParameterTypes;
+                    if (above < parameters.Count)
+                        return IsRuntimeHandle(parameters[parameters.Count - 1 - above]);
+
+                    var isNewobj = current.OpCode == VMOpCode.Newobj;
+                    pop = parameters.Count + (signature.HasThis && !isNewobj ? 1 : 0);
+                    push = isNewobj || signature.ReturnsValue ? 1 : 0;
+                }
+                else if (descriptor.HasFixedStackEffect)
+                {
+                    pop = descriptor.Pop;
+                    push = descriptor.Push;
+                }
+                else
+                {
+                    return false;
+                }
+
+                if (pop > above)
+                {
+                    switch (current.OpCode)
+                    {
+                        case VMOpCode.Box:
+                            return IsRuntimeHandle(LookupOperand(ctx, current) as ITypeDescriptor);
+                        case VMOpCode.Stfld:
+                        case VMOpCode.Stsfld:
+                            return above == 0 && IsRuntimeHandle(
+                                (LookupOperand(ctx, current) as IFieldDescriptor)?.Signature?.FieldType);
+                        case VMOpCode.Stloc:
+                            return current.Operand is int local && local >= 0 &&
+                                   local < vmMethod.MethodBody.Locals.Count &&
+                                   IsRuntimeHandle(vmMethod.MethodBody.Locals[local]);
+                        default:
+                            return false;
+                    }
+                }
+
+                above += push - pop;
+            }
+
+            return false;
+        }
+
+        private static IMetadataMember LookupOperand(DevirtualizationCtx ctx, VMInstruction instruction) =>
+            instruction.Operand is int token && ctx.Module.TryLookupMember(token, out var member) ? member : null;
+
+        private static bool IsRuntimeHandle(ITypeDescriptor type) =>
+            type?.FullName is "System.RuntimeTypeHandle" ||
+            type?.FullName is "System.RuntimeFieldHandle" ||
+            type?.FullName is "System.RuntimeMethodHandle";
 
         private IMetadataMember TryLookupMember(DevirtualizationCtx ctx, int token)
         {

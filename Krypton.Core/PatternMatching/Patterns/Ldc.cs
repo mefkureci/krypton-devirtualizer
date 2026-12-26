@@ -24,7 +24,7 @@ namespace Krypton.Core.PatternMatching.Patterns
         public bool Verify(MethodDefinition Method, int index)
         {
             return ((ITypeDescriptor) Method.CilMethodBody.Instructions[index + 4].Operand).Name ==
-                   Method.Module.CorLibTypeFactory.Int32.Name;
+                   Method.DeclaringModule.CorLibTypeFactory.Int32.Name;
         }
     }
 }

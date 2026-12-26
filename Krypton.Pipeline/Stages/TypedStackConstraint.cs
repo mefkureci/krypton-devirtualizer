@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using AsmResolver.DotNet;
-using AsmResolver.DotNet.Signatures.Types;
+using AsmResolver.DotNet.Signatures;
 using Krypton.Core;
 using Krypton.Core.Architecture;
 

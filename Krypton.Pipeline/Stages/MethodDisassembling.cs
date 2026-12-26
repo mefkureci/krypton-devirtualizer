@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AsmResolver.DotNet;
 using Krypton.Core;
 using Krypton.Core.Architecture;
 using Krypton.Core.Disassembly;
+using Krypton.Core.Payload;
 
 namespace Krypton.Pipeline.Stages
 {
@@ -18,7 +20,7 @@ namespace Krypton.Pipeline.Stages
             var methodLayouts = Ctx.GetMethodLayouts();
             for (var i = 0; i < methodLayouts.Count; i++)
             {
-                var method = decoder.DisassembleMethod(Ctx, methodLayouts[i].MethodKey);
+                var method = Disassemble(Ctx, decoder, methodLayouts[i]);
                 Ctx.VirtualizedMethods.Add(method);
 
                 var instructions = method.MethodBody.Instructions;
@@ -54,6 +56,42 @@ namespace Krypton.Pipeline.Stages
                         $"VM byte histogram for {parent}: {string.Join(", ", histogram)}");
                 }
             }
+        }
+
+        // One damaged record must not cost the other methods their analysis.
+        private static VMMethod Disassemble(
+            DevirtualizationCtx ctx, IInstructionDecoder decoder, VmMethodLayout layout)
+        {
+            string error;
+            try
+            {
+                var method = decoder.DisassembleMethod(ctx, layout.MethodKey);
+                var position = ctx.Parser.Reader.BaseStream.Position;
+                if (layout.Size <= 0 || position == layout.EndOffset)
+                    return method;
+                error = $"decoding ended at {position}, but the record ends at {layout.EndOffset}";
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
+
+            var failed = new VMMethod(layout.MethodKey) { DecodeError = error };
+            try
+            {
+                ctx.Parser.Reader.BaseStream.Position = layout.MethodKey;
+                if (ctx.Module.TryLookupMember(ctx.Parser.ReadEncryptedByte(), out var member))
+                    failed.Parent = member as MethodDefinition;
+            }
+            catch (Exception)
+            {
+                // The name is only for the report.
+            }
+
+            ctx.Options.Logger.Error(
+                $"VM method at key {layout.MethodKey} ({failed.Parent?.FullName ?? "<unresolved method>"}) " +
+                $"could not be decoded and is left as is: {error}");
+            return failed;
         }
 
         private bool IsEnvironmentEnabled(string variableName)

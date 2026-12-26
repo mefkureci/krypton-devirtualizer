@@ -9,12 +9,10 @@ using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using AsmResolver.IO;
 using AsmResolver.DotNet;
+using AsmResolver.DotNet.Signatures;
 using AsmResolver.DotNet.Code.Cil;
 using AsmResolver.DotNet.Builder;
-using AsmResolver.DotNet.Signatures;
-using AsmResolver.DotNet.Signatures.Types;
 using AsmResolver.PE.DotNet.Cil;
-using AsmResolver.PE.DotNet.Metadata.Tables.Rows;
 using Krypton.Core;
 using Krypton.Core.Disassembly;
 using Krypton.Core.Payload;
@@ -84,14 +82,16 @@ namespace Krypton.Pipeline
             var semanticValidationStage = Ctx.VmSemanticValidator as IStage ?? semanticValidation;
             Ctx.CilLowerer ??= methodRecompiling;
 
-            Stages = new List<IStage>
+            VmStages = new HashSet<IStage>
             {
-                new ResourceParsing(),
                 opcodeMapping,
                 new MethodDisassembling(),
                 semanticValidationStage,
                 methodRecompiling,
-                new MethodReplacing(),
+                new MethodReplacing()
+            };
+            Stages = new List<IStage>(VmStages.Prepend(new ResourceParsing()))
+            {
                 new HiddenCallRecovery(),   // recover NET Reactor "Hide Method Calls" stubs
                 new PostDeobfuscation(),
                 new StringDecryption(),
@@ -101,24 +101,26 @@ namespace Krypton.Pipeline
 
         public DevirtualizationCtx Ctx { get; set; }
         public List<IStage> Stages { get; set; }
+        private HashSet<IStage> VmStages { get; }
         public bool InventoryOnlyCompleted { get; private set; }
+        public bool OutputWritten { get; private set; }
 
         public void Devirtualize()
         {
             foreach (var stage in Stages)
             {
-                Ctx.Options.Logger.Info($"Executing {stage.Name} Stage...");
-                stage.Run(Ctx);
-                Ctx.Options.Logger.Success($"Executed {stage.Name} Stage!");
-                if (stage is SemanticValidation &&
-                    string.Equals(
-                        Environment.GetEnvironmentVariable("KRYPTON_INVENTORY_ONLY"),
-                        "1",
-                        StringComparison.Ordinal))
+                if (Ctx.PayloadLayout != null || !VmStages.Contains(stage))
+                {
+                    Ctx.Options.Logger.Info($"Executing {stage.Name} Stage...");
+                    stage.Run(Ctx);
+                    Ctx.Options.Logger.Success($"Executed {stage.Name} Stage!");
+                }
+
+                if (stage is SemanticValidation && RunnerInvoker.IsInventoryOnly)
                 {
                     InventoryOnlyCompleted = true;
                     Ctx.Options.Logger.Info(
-                        "Inventory-only mode stopped after SemanticValidation; no lowering, rewriting or runtime-assisted stage ran.");
+                        "Inventory-only mode stopped after SemanticValidation; the target was not executed and nothing was rewritten.");
                     break;
                 }
             }
@@ -128,7 +130,19 @@ namespace Krypton.Pipeline
         {
             if (Ctx.VirtualizedMethods == null || Ctx.VirtualizedMethods.Count == 0)
             {
-                Ctx.Options.Logger.Warning("No virtualized methods were disassembled, report generation skipped.");
+                Ctx.Options.Logger.Info("No virtualized methods, so no VM report is written.");
+                OutputWritten = TryWriteInPlacePatchedAssembly();
+                if (OutputWritten)
+                {
+                    Ctx.Options.Logger.Success($"Wrote File At {Ctx.Options.OutPath}");
+                    return;
+                }
+
+                var changedNothing = Ctx.RecoveredItemCount == 0 && Ctx.CleanedItemCount == 0;
+                Ctx.Options.Logger.Warning(changedNothing
+                    ? "Nothing was recovered or cleaned in this input, so no output is written."
+                    : "The changes could not be written; the reason is in the lines above.");
+                RemoveStaleOutputFile("this run produced no valid output");
                 return;
             }
 
@@ -145,7 +159,10 @@ namespace Krypton.Pipeline
             if (outputDecision.MethodsWithUnknownCount > 0)
             {
                 Ctx.Options.Logger.Warning(
-                    $"Detected unresolved VM opcodes in {outputDecision.MethodsWithUnknownCount} method(s). Writing partial output with only fully recompiled methods replaced.");
+                    $"Detected unresolved VM opcodes in {outputDecision.MethodsWithUnknownCount} method(s)." +
+                    (outputDecision.ShouldWriteOutput
+                        ? " Writing partial output with only fully recompiled methods replaced."
+                        : string.Empty));
             }
             if (!outputDecision.ShouldWriteOutput)
             {
@@ -163,7 +180,8 @@ namespace Krypton.Pipeline
                     "Applying runtime/anti-tamper stabilizers without method-body replacement.");
             }
 
-            if (TryWriteInPlacePatchedAssembly())
+            OutputWritten = TryWriteInPlacePatchedAssembly();
+            if (OutputWritten)
             {
                 Ctx.Options.Logger.Success($"Wrote File At {Ctx.Options.OutPath}");
                 return;
@@ -223,8 +241,24 @@ namespace Krypton.Pipeline
                 new HiddenCallRecovery().Run(Ctx);
             }
 
-            if (methodsToPatch.Count == 0 && !allowStabilizationOnlyOutput && restoredNecrobitBodies == 0)
+            if (methodsToPatch.Count == 0 && !allowStabilizationOnlyOutput && restoredNecrobitBodies == 0 &&
+                Ctx.RecoveredItemCount == 0 && Ctx.CleanedItemCount == 0)
                 return false;
+            var cleanupOnly = methodsToPatch.Count == 0 && !allowStabilizationOnlyOutput &&
+                              restoredNecrobitBodies == 0 && Ctx.RecoveredItemCount == 0;
+
+            // The stabilizers empty or rebuild methods that recovered code no longer needs. With
+            // nothing recovered the protection still needs them, and emptying them would only lose
+            // code, so then they run only when their own variable asks for it.
+            bool GetStabilizerToggle(string name, bool defaultEnabled, string disableVariableName = null) =>
+                GetFeatureToggle(name, defaultEnabled && !cleanupOnly, disableVariableName);
+
+            if (cleanupOnly)
+            {
+                Ctx.Options.Logger.Warning(
+                    $"Only cleanup was possible ({Ctx.CleanedItemCount} change(s)). The output is meant for reading: " +
+                    "protected bodies, hidden calls and strings are still protected, and it may not run.");
+            }
             if (methodsToPatch.Count == 0 && allowStabilizationOnlyOutput)
             {
                 Ctx.Options.Logger.Info(
@@ -245,7 +279,7 @@ namespace Krypton.Pipeline
                 // Keep final output layout identical to the original by patching directly into a copied file.
                 File.Copy(Ctx.Options.FilePath, Ctx.Options.OutPath, true);
 
-                var enableHashtableSanitize = GetFeatureToggle(
+                var enableHashtableSanitize = GetStabilizerToggle(
                     "KRYPTON_ENABLE_HASHTABLE_SANITIZE",
                     defaultEnabled: true,
                     disableVariableName: "KRYPTON_DISABLE_HASHTABLE_SANITIZE");
@@ -259,7 +293,7 @@ namespace Krypton.Pipeline
                     }
                 }
 
-                var enableWinFormsGuardBypass = GetFeatureToggle(
+                var enableWinFormsGuardBypass = GetStabilizerToggle(
                     "KRYPTON_ENABLE_WINFORMS_GUARD_BYPASS",
                     defaultEnabled: true,
                     disableVariableName: "KRYPTON_DISABLE_WINFORMS_GUARD_BYPASS");
@@ -273,7 +307,7 @@ namespace Krypton.Pipeline
                     }
                 }
 
-                var enableStrictAntiManipulationPatch = GetFeatureToggle(
+                var enableStrictAntiManipulationPatch = GetStabilizerToggle(
                     "KRYPTON_ENABLE_STRICT_ANTI_MANIPULATION_PATCH",
                     defaultEnabled: true,
                     disableVariableName: "KRYPTON_DISABLE_STRICT_ANTI_MANIPULATION_PATCH");
@@ -296,7 +330,7 @@ namespace Krypton.Pipeline
                     }
                 }
 
-                var enableStringAntiManipulationPatch = GetFeatureToggle(
+                var enableStringAntiManipulationPatch = GetStabilizerToggle(
                     "KRYPTON_ENABLE_STRING_ANTI_MANIPULATION_PATCH",
                     defaultEnabled: false,
                     disableVariableName: "KRYPTON_DISABLE_STRING_ANTI_MANIPULATION_PATCH");
@@ -310,7 +344,7 @@ namespace Krypton.Pipeline
                     }
                 }
 
-                var enableTamperThrowNeutralize = GetFeatureToggle(
+                var enableTamperThrowNeutralize = GetStabilizerToggle(
                     "KRYPTON_ENABLE_TAMPER_THROW_NEUTRALIZE",
                     defaultEnabled: false,
                     disableVariableName: "KRYPTON_DISABLE_TAMPER_THROW_NEUTRALIZE");
@@ -324,7 +358,7 @@ namespace Krypton.Pipeline
                     }
                 }
 
-                var enableStartupAntiTamperNeutralize = GetFeatureToggle(
+                var enableStartupAntiTamperNeutralize = GetStabilizerToggle(
                     "KRYPTON_ENABLE_STARTUP_ANTI_TAMPER_NEUTRALIZE",
                     defaultEnabled: false,
                     disableVariableName: "KRYPTON_DISABLE_STARTUP_ANTI_TAMPER_NEUTRALIZE");
@@ -338,7 +372,7 @@ namespace Krypton.Pipeline
                     }
                 }
 
-                var enableTokenDeobfuscationPatch = GetFeatureToggle(
+                var enableTokenDeobfuscationPatch = GetStabilizerToggle(
                     "KRYPTON_ENABLE_TOKEN_DEOBFUSCATION_PATCH",
                     defaultEnabled: true,
                     disableVariableName: "KRYPTON_DISABLE_TOKEN_DEOBFUSCATION_PATCH");
@@ -352,7 +386,7 @@ namespace Krypton.Pipeline
                     }
                 }
 
-                var enableAesFinalBlockRepair = GetFeatureToggle(
+                var enableAesFinalBlockRepair = GetStabilizerToggle(
                     "KRYPTON_ENABLE_AES_FINAL_BLOCK_REPAIR",
                     defaultEnabled: true,
                     disableVariableName: "KRYPTON_DISABLE_AES_FINAL_BLOCK_REPAIR");
@@ -366,7 +400,7 @@ namespace Krypton.Pipeline
                     }
                 }
 
-                var enableStaticDataCctorRepair = GetFeatureToggle(
+                var enableStaticDataCctorRepair = GetStabilizerToggle(
                     "KRYPTON_ENABLE_STATIC_DATA_CCTOR_REPAIR",
                     defaultEnabled: true,
                     disableVariableName: "KRYPTON_DISABLE_STATIC_DATA_CCTOR_REPAIR");
@@ -380,7 +414,7 @@ namespace Krypton.Pipeline
                     }
                 }
 
-                var enableWinFormsFormRepair = GetFeatureToggle(
+                var enableWinFormsFormRepair = GetStabilizerToggle(
                     "KRYPTON_ENABLE_WINFORMS_FORM_REPAIR",
                     defaultEnabled: true,
                     disableVariableName: "KRYPTON_DISABLE_WINFORMS_FORM_REPAIR");
@@ -394,7 +428,7 @@ namespace Krypton.Pipeline
                     }
                 }
 
-                var enableWinFormsDisposeRepair = GetFeatureToggle(
+                var enableWinFormsDisposeRepair = GetStabilizerToggle(
                     "KRYPTON_ENABLE_WINFORMS_DISPOSE_REPAIR",
                     defaultEnabled: true,
                     disableVariableName: "KRYPTON_DISABLE_WINFORMS_DISPOSE_REPAIR");
@@ -408,7 +442,7 @@ namespace Krypton.Pipeline
                     }
                 }
 
-                var enableWinFormsEntryPointRepair = GetFeatureToggle(
+                var enableWinFormsEntryPointRepair = GetStabilizerToggle(
                     "KRYPTON_ENABLE_WINFORMS_ENTRYPOINT_REPAIR",
                     defaultEnabled: true,
                     disableVariableName: "KRYPTON_DISABLE_WINFORMS_ENTRYPOINT_REPAIR");
@@ -422,7 +456,7 @@ namespace Krypton.Pipeline
                     }
                 }
 
-                var enableAntiIldasmStrip = GetFeatureToggle(
+                var enableAntiIldasmStrip = GetStabilizerToggle(
                     "KRYPTON_ENABLE_ANTI_ILDASM_STRIP",
                     defaultEnabled: true,
                     disableVariableName: "KRYPTON_DISABLE_ANTI_ILDASM_STRIP");
@@ -436,13 +470,13 @@ namespace Krypton.Pipeline
                     }
                 }
 
-                var enableNewobjStaleStaticReadRepair = GetFeatureToggle(
+                var enableNewobjStaleStaticReadRepair = GetStabilizerToggle(
                     "KRYPTON_ENABLE_NEWOBJ_STALE_STATIC_READ_REPAIR",
                     defaultEnabled: true,
                     disableVariableName: "KRYPTON_DISABLE_NEWOBJ_STALE_STATIC_READ_REPAIR");
                 if (enableNewobjStaleStaticReadRepair)
                 {
-                    var repairedNewobjStaleReads = RepairNewobjFollowedByStaleStaticFieldRead(Ctx.Module);
+                    var repairedNewobjStaleReads = RepairNewobjFollowedByStaleStaticFieldRead();
                     if (repairedNewobjStaleReads > 0)
                     {
                         Ctx.Options.Logger.Warning(
@@ -450,7 +484,7 @@ namespace Krypton.Pipeline
                     }
                 }
 
-                var enableMissingPopRepair = GetFeatureToggle(
+                var enableMissingPopRepair = GetStabilizerToggle(
                     "KRYPTON_ENABLE_MISSING_POP_REPAIR",
                     defaultEnabled: true,
                     disableVariableName: "KRYPTON_DISABLE_MISSING_POP_REPAIR");
@@ -464,7 +498,7 @@ namespace Krypton.Pipeline
                     }
                 }
 
-                var enableArithmeticJunkRepair = GetFeatureToggle(
+                var enableArithmeticJunkRepair = GetStabilizerToggle(
                     "KRYPTON_ENABLE_ARITHMETIC_JUNK_FIELD_REPAIR",
                     defaultEnabled: true,
                     disableVariableName: "KRYPTON_DISABLE_ARITHMETIC_JUNK_FIELD_REPAIR");
@@ -478,7 +512,7 @@ namespace Krypton.Pipeline
                     }
                 }
 
-                var enableReactorRuntimeCleanup = GetFeatureToggle(
+                var enableReactorRuntimeCleanup = GetStabilizerToggle(
                     "KRYPTON_ENABLE_REACTOR_RUNTIME_CLEANUP",
                     defaultEnabled: true,
                     disableVariableName: "KRYPTON_DISABLE_REACTOR_RUNTIME_CLEANUP");
@@ -520,7 +554,7 @@ namespace Krypton.Pipeline
                         Ctx.Options.Logger.Warning($"Removed {removed} malformed custom attributes before temporary donor write.");
                 }
 
-                var disableStartupGuard = GetFeatureToggle(
+                var disableStartupGuard = GetStabilizerToggle(
                     "KRYPTON_DISABLE_STARTUP_GUARD",
                     defaultEnabled: true);
                 if (disableStartupGuard)
@@ -537,7 +571,7 @@ namespace Krypton.Pipeline
                             $"Neutralized {disabled} bootstrap-like static constructor(s) in temporary donor.");
                 }
 
-                var neutralizeSharedBootstrap = GetFeatureToggle(
+                var neutralizeSharedBootstrap = GetStabilizerToggle(
                     "KRYPTON_NEUTRALIZE_SHARED_BOOTSTRAP",
                     defaultEnabled: true,
                     disableVariableName: "KRYPTON_DISABLE_SHARED_BOOTSTRAP_NEUTRALIZE");
@@ -593,11 +627,12 @@ namespace Krypton.Pipeline
                     Environment.GetEnvironmentVariable("KRYPTON_USE_INPLACE_PATCH"),
                     "1",
                     StringComparison.Ordinal);
-                if (useRewriteOutput)
+                // In-place patching copies VM methods only; without any, it would drop the other changes.
+                if (useRewriteOutput || methodsToPatch.Count == 0)
                 {
                     File.Copy(tempPath, Ctx.Options.OutPath, true);
                     ClearInvalidStrongNameFlag(Ctx.Options.OutPath);
-                    Ctx.Options.Logger.Info("Using rewritten assembly output (manual in-place patch disabled by default).");
+                    Ctx.Options.Logger.Info("Using rewritten assembly output.");
                     return true;
                 }
 
@@ -802,6 +837,24 @@ namespace Krypton.Pipeline
 
                 if (changed)
                     relaxed++;
+            }
+
+            // Any other body whose stack cannot be computed keeps the max-stack it came with, so one
+            // method that was already broken does not cost the whole output.
+            foreach (var body in Ctx.Module.GetAllTypes()
+                         .SelectMany(t => t.Methods)
+                         .Select(m => m.CilMethodBody)
+                         .Where(b => b != null && b.ComputeMaxStackOnBuild))
+            {
+                try
+                {
+                    body.ComputeMaxStack();
+                }
+                catch (StackImbalanceException)
+                {
+                    body.ComputeMaxStackOnBuild = false;
+                    relaxed++;
+                }
             }
 
             if (relaxed <= 0)
@@ -2023,7 +2076,7 @@ namespace Krypton.Pipeline
                 return 0;
             }
 
-            var replacement = new CilMethodBody(entry)
+            var replacement = new CilMethodBody()
             {
                 InitializeLocals = false,
                 ComputeMaxStackOnBuild = true
@@ -2192,11 +2245,11 @@ namespace Krypton.Pipeline
             setCompatibleTextRenderingDefault = new AsmResolver.DotNet.MemberReference(
                 applicationType,
                 "SetCompatibleTextRenderingDefault",
-                MethodSignature.CreateStatic(corLib.Void, corLib.Boolean));
+                MethodSignature.CreateStatic(corLib.Void, new TypeSignature[] { corLib.Boolean }));
             run = new AsmResolver.DotNet.MemberReference(
                 applicationType,
                 "Run",
-                MethodSignature.CreateStatic(corLib.Void, new TypeDefOrRefSignature(formType)));
+                MethodSignature.CreateStatic(corLib.Void, new TypeSignature[] { new TypeDefOrRefSignature(formType, formType.IsValueTypeOrDefault()) }));
 
             return true;
         }
@@ -2415,7 +2468,7 @@ namespace Krypton.Pipeline
             AsmResolver.DotNet.FieldDefinition componentsField,
             WindowsFormsControlReferences refs)
         {
-            var body = new CilMethodBody(dispose)
+            var body = new CilMethodBody()
             {
                 InitializeLocals = false,
                 ComputeMaxStackOnBuild = true
@@ -2465,7 +2518,7 @@ namespace Krypton.Pipeline
                 return results;
 
             var dumpPath = Path.ChangeExtension(originalPath, null) + "-dynamic-dump.json";
-            if (!File.Exists(dumpPath))
+            if (!RunnerInvoker.HasFreshEvidence(Ctx, dumpPath))
                 return results;
 
             try
@@ -2524,11 +2577,7 @@ namespace Krypton.Pipeline
                 return results;
 
             var tracePath = Path.ChangeExtension(originalPath, null) + "-payload-trace.json";
-            if (!File.Exists(tracePath) && !InvokeRunner(
-                    "--payload-trace",
-                    originalPath,
-                    tracePath,
-                    "WinFormsPayload"))
+            if (!RunnerInvoker.Obtain(Ctx, "--payload-trace", tracePath, "WinFormsPayload"))
             {
                 return results;
             }
@@ -2590,7 +2639,7 @@ namespace Krypton.Pipeline
                 return result;
 
             var dumpPath = Path.ChangeExtension(originalPath, null) + "-dynamic-dump.json";
-            if (!File.Exists(dumpPath))
+            if (!RunnerInvoker.HasFreshEvidence(Ctx, dumpPath))
                 return result;
 
             try
@@ -2907,7 +2956,6 @@ namespace Krypton.Pipeline
             var outPath = Path.ChangeExtension(originalPath, null) + "-payload-fields.json";
             if (!InvokeRunner(
                     "--dump-fields",
-                    originalPath,
                     outPath,
                     "WinFormsPayload",
                     needed.Select(t => "0x" + t.ToString("X8")).ToArray()))
@@ -2947,7 +2995,6 @@ namespace Krypton.Pipeline
             extra.AddRange(indices.Select(i => i.ToString(System.Globalization.CultureInfo.InvariantCulture)));
             if (!InvokeRunner(
                     "--eval-strings",
-                    originalPath,
                     outPath,
                     "WinFormsPayload",
                     extra.ToArray()))
@@ -3371,19 +3418,11 @@ namespace Krypton.Pipeline
 
         private bool InvokeRunner(
             string mode,
-            string targetPath,
             string outputPath,
             string logPrefix,
-            string[] extraArgs = null)
+            string[] extraArgs)
         {
-            return RunnerInvoker.Invoke(
-                mode,
-                targetPath,
-                outputPath,
-                logPrefix,
-                line => Ctx?.Options?.Logger?.Info(line),
-                line => Ctx?.Options?.Logger?.Warning(line),
-                extraArgs);
+            return RunnerInvoker.Invoke(Ctx, mode, outputPath, logPrefix, extraArgs);
         }
 
         private int RestoreNecrobitMethodBodies(AsmResolver.DotNet.ModuleDefinition module)
@@ -3393,11 +3432,7 @@ namespace Krypton.Pipeline
                 return 0;
 
             var dumpPath = Path.ChangeExtension(originalPath, null) + "-necrobit-dump.json";
-            if (!File.Exists(dumpPath) && !InvokeRunner(
-                    "--necrobit-dump",
-                    originalPath,
-                    dumpPath,
-                    "NecroBit"))
+            if (!RunnerInvoker.Obtain(Ctx, "--necrobit-dump", dumpPath, "NecroBit"))
             {
                 return 0;
             }
@@ -3479,17 +3514,26 @@ namespace Krypton.Pipeline
                 return;
 
             var evidencePath = Path.ChangeExtension(originalPath, null) + "-keyed-strings.json";
-            if (!File.Exists(evidencePath))
-            {
-                Ctx?.Options?.Logger?.Info(
-                    "No keyed-string evidence next to the input; restored bodies keep their " +
-                    "dependency on the protection runtime.");
-                return;
-            }
-
             try
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(evidencePath));
+                // Without earlier evidence the first pass finds no value, reports every pair
+                // as missing, and the evaluation below creates the evidence file.
+                var evidence = "{}";
+                if (RunnerInvoker.HasFreshEvidence(Ctx, evidencePath))
+                {
+                    evidence = File.ReadAllText(evidencePath);
+                }
+                else if (Krypton.Pipeline.Stages.StringDecryption.TryFindKeyedDecoder(
+                             restoredMethods, out var foundSingleton, out var foundDecoder))
+                {
+                    evidence = $"{{\"Singleton\":\"0x{foundSingleton:X8}\",\"Decoder\":\"0x{foundDecoder:X8}\"}}";
+                }
+                else
+                {
+                    return;
+                }
+
+                using var doc = JsonDocument.Parse(evidence);
                 var root = doc.RootElement;
                 if (!TryParseMetadataToken(ReadString(root, "Singleton"), out var singleton) ||
                     !TryParseMetadataToken(ReadString(root, "Decoder"), out var decoder))
@@ -3607,7 +3651,7 @@ namespace Krypton.Pipeline
             var evaluatedPath = Path.ChangeExtension(originalPath, null) + "-keyed-strings.new.json";
             Ctx?.Options?.Logger?.Info(
                 $"Evaluating {missing.Count} keyed string id(s) that have no evidence yet.");
-            if (!InvokeRunner("--eval-keyed-strings", originalPath, evaluatedPath, "KeyedStrings",
+            if (!InvokeRunner("--eval-keyed-strings", evaluatedPath, "KeyedStrings",
                     arguments))
             {
                 return false;
@@ -3688,6 +3732,7 @@ namespace Krypton.Pipeline
                     System.Text.Json.JsonSerializer.Serialize(
                         document,
                         new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                RunnerInvoker.StampEvidence(Ctx, evidencePath);
             }
             catch (Exception ex)
             {
@@ -3754,9 +3799,9 @@ namespace Krypton.Pipeline
         {
             try
             {
-                var body = method.CilMethodBody ?? new CilMethodBody(method);
+                var body = method.CilMethodBody ?? new CilMethodBody();
                 var reader = new BinaryStreamReader(rawBody);
-                var resolver = new PhysicalCilOperandResolver(module, body);
+                var resolver = new PhysicalCilOperandResolver(module, method, body);
                 var disassembler = new CilDisassembler(in reader, resolver)
                 {
                     ResolveBranchTargets = true
@@ -3896,7 +3941,6 @@ namespace Krypton.Pipeline
             }
         }
 
-        private static string FindRunnerExecutable() => RunnerInvoker.FindExecutable();
 
         private static string QuoteArgument(string value)
         {
@@ -4114,7 +4158,7 @@ namespace Krypton.Pipeline
             AsmResolver.DotNet.MethodDefinition initComp,
             WindowsFormsControlReferences refs)
         {
-            var body = new CilMethodBody(ctor)
+            var body = new CilMethodBody()
             {
                 InitializeLocals       = false,
                 ComputeMaxStackOnBuild = true
@@ -4242,7 +4286,7 @@ namespace Krypton.Pipeline
                 "System",
                 "IDisposable");
 
-            var controlSignature = new TypeDefOrRefSignature(controlType);
+            var controlSignature = new TypeDefOrRefSignature(controlType, controlType.IsValueTypeOrDefault());
             refs = new WindowsFormsControlReferences
             {
                 ButtonType = buttonType,
@@ -4261,101 +4305,101 @@ namespace Krypton.Pipeline
                 SizeCtor = new AsmResolver.DotNet.MemberReference(
                     sizeType,
                     ".ctor",
-                    MethodSignature.CreateInstance(corLib.Void, corLib.Int32, corLib.Int32)),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { corLib.Int32, corLib.Int32 })),
                 SizeFCtor = new AsmResolver.DotNet.MemberReference(
                     sizeFType,
                     ".ctor",
-                    MethodSignature.CreateInstance(corLib.Void, corLib.Single, corLib.Single)),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { corLib.Single, corLib.Single })),
                 EventHandlerCtor = new AsmResolver.DotNet.MemberReference(
                     eventHandlerType,
                     ".ctor",
-                    MethodSignature.CreateInstance(corLib.Void, corLib.Object, corLib.IntPtr)),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { corLib.Object, corLib.IntPtr })),
                 ControlSetText = new AsmResolver.DotNet.MemberReference(
                     controlType,
                     "set_Text",
-                    MethodSignature.CreateInstance(corLib.Void, corLib.String)),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { corLib.String })),
                 ControlSetName = new AsmResolver.DotNet.MemberReference(
                     controlType,
                     "set_Name",
-                    MethodSignature.CreateInstance(corLib.Void, corLib.String)),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { corLib.String })),
                 ControlSetLeft = new AsmResolver.DotNet.MemberReference(
                     controlType,
                     "set_Left",
-                    MethodSignature.CreateInstance(corLib.Void, corLib.Int32)),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { corLib.Int32 })),
                 ControlSetTop = new AsmResolver.DotNet.MemberReference(
                     controlType,
                     "set_Top",
-                    MethodSignature.CreateInstance(corLib.Void, corLib.Int32)),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { corLib.Int32 })),
                 ControlSetWidth = new AsmResolver.DotNet.MemberReference(
                     controlType,
                     "set_Width",
-                    MethodSignature.CreateInstance(corLib.Void, corLib.Int32)),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { corLib.Int32 })),
                 ControlSetHeight = new AsmResolver.DotNet.MemberReference(
                     controlType,
                     "set_Height",
-                    MethodSignature.CreateInstance(corLib.Void, corLib.Int32)),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { corLib.Int32 })),
                 ControlSetTabIndex = new AsmResolver.DotNet.MemberReference(
                     controlType,
                     "set_TabIndex",
-                    MethodSignature.CreateInstance(corLib.Void, corLib.Int32)),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { corLib.Int32 })),
                 ControlSetAnchor = new AsmResolver.DotNet.MemberReference(
                     controlType,
                     "set_Anchor",
-                    MethodSignature.CreateInstance(corLib.Void, new TypeDefOrRefSignature(
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { new TypeDefOrRefSignature(
                         new AsmResolver.DotNet.TypeReference(module, scope, "System.Windows.Forms", "AnchorStyles"),
-                        isValueType: true))),
+                        isValueType: true) })),
                 ControlGetControls = new AsmResolver.DotNet.MemberReference(
                     controlType,
                     "get_Controls",
-                    MethodSignature.CreateInstance(new TypeDefOrRefSignature(controlCollectionType))),
+                    MethodSignature.CreateInstance(new TypeDefOrRefSignature(controlCollectionType, controlCollectionType.IsValueTypeOrDefault()))),
                 ControlAddClick = new AsmResolver.DotNet.MemberReference(
                     controlType,
                     "add_Click",
-                    MethodSignature.CreateInstance(corLib.Void, new TypeDefOrRefSignature(eventHandlerType))),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { new TypeDefOrRefSignature(eventHandlerType, eventHandlerType.IsValueTypeOrDefault()) })),
                 ControlCollectionAdd = new AsmResolver.DotNet.MemberReference(
                     controlCollectionType,
                     "Add",
-                    MethodSignature.CreateInstance(corLib.Void, controlSignature)),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { controlSignature })),
                 TextBoxSetPasswordChar = new AsmResolver.DotNet.MemberReference(
                     textBoxType,
                     "set_PasswordChar",
-                    MethodSignature.CreateInstance(corLib.Void, corLib.Char)),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { corLib.Char })),
                 ButtonBaseSetUseVisualStyleBackColor = new AsmResolver.DotNet.MemberReference(
                     new AsmResolver.DotNet.TypeReference(module, scope, "System.Windows.Forms", "ButtonBase"),
                     "set_UseVisualStyleBackColor",
-                    MethodSignature.CreateInstance(corLib.Void, corLib.Boolean)),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { corLib.Boolean })),
                 FormSetClientSize = new AsmResolver.DotNet.MemberReference(
                     formType,
                     "set_ClientSize",
-                    MethodSignature.CreateInstance(corLib.Void, new TypeDefOrRefSignature(sizeType, isValueType: true))),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { new TypeDefOrRefSignature(sizeType, isValueType: true) })),
                 ContainerSetAutoScaleDimensions = new AsmResolver.DotNet.MemberReference(
                     containerControlType,
                     "set_AutoScaleDimensions",
-                    MethodSignature.CreateInstance(corLib.Void, new TypeDefOrRefSignature(sizeFType, isValueType: true))),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { new TypeDefOrRefSignature(sizeFType, isValueType: true) })),
                 ContainerSetAutoScaleMode = new AsmResolver.DotNet.MemberReference(
                     containerControlType,
                     "set_AutoScaleMode",
-                    MethodSignature.CreateInstance(corLib.Void, new TypeDefOrRefSignature(autoScaleModeType, isValueType: true))),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { new TypeDefOrRefSignature(autoScaleModeType, isValueType: true) })),
                 FormSetFormBorderStyle = new AsmResolver.DotNet.MemberReference(
                     formType,
                     "set_FormBorderStyle",
-                    MethodSignature.CreateInstance(corLib.Void, new TypeDefOrRefSignature(formBorderStyleType, isValueType: true))),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { new TypeDefOrRefSignature(formBorderStyleType, isValueType: true) })),
                 FormSetStartPosition = new AsmResolver.DotNet.MemberReference(
                     formType,
                     "set_StartPosition",
-                    MethodSignature.CreateInstance(corLib.Void, new TypeDefOrRefSignature(formStartPositionType, isValueType: true))),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { new TypeDefOrRefSignature(formStartPositionType, isValueType: true) })),
                 FormSetMaximizeBox = new AsmResolver.DotNet.MemberReference(
                     formType,
                     "set_MaximizeBox",
-                    MethodSignature.CreateInstance(corLib.Void, corLib.Boolean)),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { corLib.Boolean })),
                 FormSetMinimizeBox = new AsmResolver.DotNet.MemberReference(
                     formType,
                     "set_MinimizeBox",
-                    MethodSignature.CreateInstance(corLib.Void, corLib.Boolean)),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { corLib.Boolean })),
                 FormDisposeBool = new AsmResolver.DotNet.MemberReference(
                     formType,
                     "Dispose",
-                    MethodSignature.CreateInstance(corLib.Void, corLib.Boolean)),
+                    MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { corLib.Boolean })),
                 DisposableDispose = new AsmResolver.DotNet.MemberReference(
                     disposableType,
                     "Dispose",
@@ -4373,7 +4417,7 @@ namespace Krypton.Pipeline
             refs.ApplicationExit = new AsmResolver.DotNet.MemberReference(
                 applicationType, "Exit", MethodSignature.CreateStatic(corLib.Void));
             refs.FormWndProc = new AsmResolver.DotNet.MemberReference(
-                formType, "WndProc", MethodSignature.CreateInstance(corLib.Void, messageByRef));
+                formType, "WndProc", MethodSignature.CreateInstance(corLib.Void, new TypeSignature[] { messageByRef }));
             refs.MessageGetMsg = new AsmResolver.DotNet.MemberReference(
                 messageType, "get_Msg", MethodSignature.CreateInstance(corLib.Int32));
 
@@ -4389,7 +4433,7 @@ namespace Krypton.Pipeline
             if (ctor == null || formType == null || snapshot == null || refs?.Module == null)
                 return false;
 
-            var body = new CilMethodBody(ctor)
+            var body = new CilMethodBody()
             {
                 InitializeLocals = true,
                 ComputeMaxStackOnBuild = true
@@ -4541,7 +4585,7 @@ namespace Krypton.Pipeline
             }
             else
             {
-                var local = new CilLocalVariable(new TypeDefOrRefSignature(controlType));
+                var local = new CilLocalVariable(new TypeDefOrRefSignature(controlType, controlType.IsValueTypeOrDefault()));
                 body.LocalVariables.Add(local);
                 slot.Local = local;
                 il.Add(new CilInstruction(CilOpCodes.Newobj, ctor));
@@ -4792,12 +4836,12 @@ namespace Krypton.Pipeline
             AsmResolver.DotNet.MethodDefinition clickHandler,
             WindowsFormsControlReferences refs)
         {
-            var body = new CilMethodBody(ctor)
+            var body = new CilMethodBody()
             {
                 InitializeLocals = true,
                 ComputeMaxStackOnBuild = true
             };
-            var buttonLocal = new CilLocalVariable(new TypeDefOrRefSignature(refs.ButtonType));
+            var buttonLocal = new CilLocalVariable(new TypeDefOrRefSignature(refs.ButtonType, refs.ButtonType.IsValueTypeOrDefault()));
             body.LocalVariables.Add(buttonLocal);
             var instructions = body.Instructions;
 
@@ -4910,17 +4954,16 @@ namespace Krypton.Pipeline
                 return;
 
             var methodSig = MethodSignature.CreateInstance(
-                refs.Module.CorLibTypeFactory.Void,
-                refs.MessageByRefType);
+                refs.Module.CorLibTypeFactory.Void, new TypeSignature[] { refs.MessageByRefType });
 
             var wndProc = new AsmResolver.DotNet.MethodDefinition(
                 "WndProc",
-                MethodAttributes.Family |
-                MethodAttributes.Virtual |
-                MethodAttributes.HideBySig,
+                AsmResolver.PE.DotNet.Metadata.Tables.MethodAttributes.Family |
+                AsmResolver.PE.DotNet.Metadata.Tables.MethodAttributes.Virtual |
+                AsmResolver.PE.DotNet.Metadata.Tables.MethodAttributes.HideBySig,
                 methodSig);
 
-            var body = new CilMethodBody(wndProc) { ComputeMaxStackOnBuild = true };
+            var body = new CilMethodBody() { ComputeMaxStackOnBuild = true };
             var callBaseLabel = new CilInstruction(CilOpCodes.Ldarg_0);
 
             var il = body.Instructions;
@@ -5278,61 +5321,60 @@ namespace Krypton.Pipeline
         // one specific site, and no global byte->opcode mapping can represent that. The tell here
         // is structural rather than statistical: `newobj T; ldsfld <static field of type T>`
         // constructs a fresh instance and then immediately abandons it under a freshly-read stale
-        // value of the exact same type - no legitimate program does that. The only sensible
+        // value of the exact same type. Real code can do that too (`new Version("1.0") < Min`),
+        // so only rebuilt VM bodies are touched, and only when the flip removes a stack error. The
+        // sensible
         // reading is a lazy-singleton-style `instance = new T()` where the store got mapped to a
         // read. Flipping that one Ldsfld to Stsfld both fixes the runtime NullReferenceException
         // (the field would otherwise stay null forever) and typically restores IL stack balance,
         // since the dangling constructed reference is consumed instead of left on the stack.
-        private int RepairNewobjFollowedByStaleStaticFieldRead(AsmResolver.DotNet.ModuleDefinition module)
+        internal int RepairNewobjFollowedByStaleStaticFieldRead()
         {
-            if (module == null)
-                return 0;
-
             var repaired = 0;
-            foreach (var type in module.GetAllTypes())
+            foreach (var vmMethod in Ctx.VirtualizedMethods ?? Array.Empty<Core.Architecture.VMMethod>())
             {
-                foreach (var method in type.Methods)
+                var body = vmMethod?.RecompiledBody;
+                if (body == null || !ReferenceEquals(vmMethod.Parent?.CilMethodBody, body))
+                    continue;
+
+                int CountIssues() => CilBodyStackAnalyzer.Analyze(
+                    Ctx,
+                    vmMethod,
+                    new RecompiledMethodArtifact(body, Array.Empty<Core.Architecture.VMInstruction>())).TotalIssues;
+
+                var issues = -1;
+                var instructions = body.Instructions;
+                for (var i = 0; i + 1 < instructions.Count; i++)
                 {
-                    var body = method?.CilMethodBody;
-                    if (body == null)
+                    var next = instructions[i + 1];
+                    if (instructions[i].OpCode.Code != CilCode.Newobj ||
+                        next.OpCode.Code != CilCode.Ldsfld ||
+                        !(instructions[i].Operand is IMethodDescriptor ctor) ||
+                        !(next.Operand is IFieldDescriptor field) ||
+                        ctor.DeclaringType == null)
+                    {
+                        continue;
+                    }
+
+                    var fieldType = (field.Signature ?? field.Resolve()?.Signature)?.FieldType;
+                    if (!string.Equals(fieldType?.FullName, ctor.DeclaringType.FullName, StringComparison.Ordinal))
                         continue;
 
-                    var instructions = body.Instructions;
-                    for (var i = 0; i + 1 < instructions.Count; i++)
+                    if (issues < 0)
+                        issues = CountIssues();
+                    if (issues == 0)
+                        break;
+
+                    next.OpCode = CilOpCodes.Stsfld;
+                    var after = CountIssues();
+                    if (after < issues)
                     {
-                        var newobjInstruction = instructions[i];
-                        if (newobjInstruction.OpCode.Code != CilCode.Newobj ||
-                            !(newobjInstruction.Operand is IMethodDescriptor ctor))
-                            continue;
-
-                        var constructedType = ctor.DeclaringType;
-                        if (constructedType == null)
-                            continue;
-
-                        var next = instructions[i + 1];
-                        if (next.OpCode.Code != CilCode.Ldsfld ||
-                            !(next.Operand is IFieldDescriptor field))
-                            continue;
-
-                        AsmResolver.DotNet.FieldDefinition fieldDefinition;
-                        try
-                        {
-                            fieldDefinition = field.Resolve();
-                        }
-                        catch
-                        {
-                            continue;
-                        }
-
-                        var fieldType = fieldDefinition?.Signature?.FieldType;
-                        if (fieldType == null ||
-                            !string.Equals(fieldType.FullName, constructedType.FullName, StringComparison.Ordinal))
-                        {
-                            continue;
-                        }
-
-                        next.OpCode = CilOpCodes.Stsfld;
+                        issues = after;
                         repaired++;
+                    }
+                    else
+                    {
+                        next.OpCode = CilOpCodes.Ldsfld;
                     }
                 }
             }
@@ -5444,7 +5486,7 @@ namespace Krypton.Pipeline
 
             var corlib = module.CorLibTypeFactory;
             var arrayType = new SzArrayTypeSignature(corlib.Byte);
-            var replacement = new CilMethodBody(cctor)
+            var replacement = new CilMethodBody()
             {
                 InitializeLocals = true,
                 ComputeMaxStackOnBuild = true
@@ -5988,7 +6030,7 @@ namespace Krypton.Pipeline
             if (signature.ParameterTypes.Count != 0)
                 return false;
 
-            var replacement = new CilMethodBody(method)
+            var replacement = new CilMethodBody()
             {
                 InitializeLocals = false,
                 ComputeMaxStackOnBuild = true,
@@ -6329,7 +6371,7 @@ namespace Krypton.Pipeline
             if (returnType?.FullName != null && returnType.FullName.EndsWith("&", StringComparison.Ordinal))
                 return false;
 
-            var replacement = new CilMethodBody(method)
+            var replacement = new CilMethodBody()
             {
                 InitializeLocals = true,
                 ComputeMaxStackOnBuild = true,
@@ -6748,7 +6790,7 @@ namespace Krypton.Pipeline
                 if (method.CilMethodBody == null)
                     continue;
 
-                var replacement = new CilMethodBody(method)
+                var replacement = new CilMethodBody()
                 {
                     InitializeLocals = false,
                     ComputeMaxStackOnBuild = true,
@@ -6814,7 +6856,7 @@ namespace Krypton.Pipeline
                 if (!decision.Neutralize)
                     continue;
 
-                var replacement = new CilMethodBody(cctor)
+                var replacement = new CilMethodBody()
                 {
                     InitializeLocals = false,
                     ComputeMaxStackOnBuild = true,
@@ -7564,7 +7606,7 @@ namespace Krypton.Pipeline
             try
             {
                 method.ImplementationMap = null;
-                method.Attributes &= ~MethodAttributes.PInvokeImpl;
+                method.Attributes &= ~AsmResolver.PE.DotNet.Metadata.Tables.MethodAttributes.PInvokeImpl;
             }
             catch
             {

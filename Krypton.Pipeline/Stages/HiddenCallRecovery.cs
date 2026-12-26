@@ -6,10 +6,9 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using AsmResolver.DotNet;
+using AsmResolver.DotNet.Signatures;
 using AsmResolver.DotNet.Builder;
 using AsmResolver.DotNet.Code.Cil;
-using AsmResolver.DotNet.Signatures;
-using AsmResolver.DotNet.Signatures.Types;
 using AsmResolver.PE.DotNet.Cil;
 using Krypton.Core;
 
@@ -103,24 +102,10 @@ namespace Krypton.Pipeline.Stages
                 return;
             }
 
-            // ── 1. Find Krypton.Runner.exe ──────────────────────────────────────
-            string runnerPath = FindRunner();
-            if (runnerPath == null)
-            {
-                ctx.Options.Logger.Warning("[HCR] Krypton.Runner.exe not found — skipping hidden-call recovery.");
-                return;
-            }
-
-            // ── 2. Run Krypton.Runner to produce a dump ─────────────────────────
+            // ── 1-2. Capture (or reuse) the runtime dump ─────────────────────────
             string dumpPath = Path.ChangeExtension(originalPath, null) + "-dynamic-dump.json";
-            ctx.Options.Logger.Info($"[HCR] Running Krypton.Runner on: {originalPath}");
-
-            bool dumpOk = InvokeRunner(runnerPath, originalPath, dumpPath, ctx);
-            if (!dumpOk || !File.Exists(dumpPath))
-            {
-                ctx.Options.Logger.Warning("[HCR] Runner did not produce a dump — skipping.");
+            if (!RunnerInvoker.Obtain(ctx, null, dumpPath, "HCR"))
                 return;
-            }
 
             // ── 3. Parse dump and build token → callee map ───────────────────────
             var calleeMap = BuildCalleeMap(dumpPath, ctx);
@@ -168,70 +153,8 @@ namespace Krypton.Pipeline.Stages
 
             ctx.Options.Logger.Success(
                 $"[HCR] Recovered {patchedCalls} hidden call(s) in {patchedMethods} method(s).");
+            ctx.RecoveredItemCount += patchedCalls;
             WriteSiteReport(originalPath, calleeMap, siteResults, ctx);
-        }
-
-        // ──────────────────────────────────────────────────────────────────────────
-        // Runner invocation
-        // ──────────────────────────────────────────────────────────────────────────
-
-        private static string FindRunner()
-        {
-            // Deployment: Runner.exe sits next to Krypton.exe
-            // Development: Krypton is at <root>/Krypton/bin/<cfg>/net8.0/
-            //              Runner  is at <root>/Krypton.Runner/bin/<cfg>/net48/
-            //              so we walk up 3 levels to reach <root>.
-            string baseDir = AppContext.BaseDirectory;
-            // Development layout: <root>/Krypton/bin/<cfg>/net8.0/ → 4 levels up to <root>
-            string up4 = Path.Combine(baseDir, "..", "..", "..", "..");
-            var candidates = new[]
-            {
-                Path.Combine(baseDir, "Krypton.Runner.exe"),
-                Path.Combine(up4, "Krypton.Runner", "bin", "Release", "net48", "Krypton.Runner.exe"),
-                Path.Combine(up4, "Krypton.Runner", "bin", "Debug",   "net48", "Krypton.Runner.exe"),
-            };
-            return candidates.Select(Path.GetFullPath).FirstOrDefault(File.Exists);
-        }
-
-        private static bool InvokeRunner(
-            string runnerPath,
-            string targetPath,
-            string dumpPath,
-            DevirtualizationCtx ctx)
-        {
-            try
-            {
-                var psi = new ProcessStartInfo
-                {
-                    FileName               = runnerPath,
-                    Arguments              = $"\"{targetPath}\" \"{dumpPath}\"",
-                    UseShellExecute        = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError  = true,
-                };
-
-                using var proc = Process.Start(psi);
-                if (proc == null) return false;
-
-                string stdout = proc.StandardOutput.ReadToEnd();
-                string stderr = proc.StandardError.ReadToEnd();
-                proc.WaitForExit(60_000); // 60 second timeout
-
-                foreach (var line in stdout.Split('\n'))
-                    if (!string.IsNullOrWhiteSpace(line))
-                        ctx.Options.Logger.Info("  [Runner] " + line.TrimEnd());
-
-                foreach (var line in stderr.Split('\n'))
-                    if (!string.IsNullOrWhiteSpace(line))
-                        ctx.Options.Logger.Warning("  [Runner/err] " + line.TrimEnd());
-
-                return proc.ExitCode == 0;
-            }
-            catch (Exception ex)
-            {
-                ctx.Options.Logger.Warning($"[HCR] Failed to start Runner: {ex.Message}");
-                return false;
-            }
         }
 
         // ──────────────────────────────────────────────────────────────────────────
@@ -866,7 +789,7 @@ namespace Krypton.Pipeline.Stages
                 if (rGenDef != null)
                 {
                     TypeSignature rgi;
-                    try { rgi = rGenDef.MakeGenericInstanceType(rArgSigs); }
+                    try { rgi = rGenDef.MakeGenericInstanceType(rGenDef.TryGetIsValueType(module.RuntimeContext) ?? IsKnownValueType(rBase), rArgSigs); }
                     catch { rgi = new GenericInstanceTypeSignature(rGenDef, IsKnownValueType(rBase), rArgSigs); }
                     return isByRef ? new ByReferenceTypeSignature(rgi) : rgi;
                 }
@@ -891,7 +814,7 @@ namespace Krypton.Pipeline.Stages
                 var genDef = ResolveOrBuildTypeRef(basePart, module);
                 if (genDef == null) return corLib.Object;
                 TypeSignature gi;
-                try { gi = genDef.MakeGenericInstanceType(argSigs); }
+                try { gi = genDef.MakeGenericInstanceType(genDef.TryGetIsValueType(module.RuntimeContext) ?? IsKnownValueType(basePart), argSigs); }
                 catch { gi = new GenericInstanceTypeSignature(genDef, IsKnownValueType(basePart), argSigs); }
                 return isByRef ? new ByReferenceTypeSignature(gi) : gi;
             }
@@ -934,7 +857,7 @@ namespace Krypton.Pipeline.Stages
                     r.FullName, fullName, StringComparison.Ordinal));
 
             if (existingRef != null)
-                return new TypeDefOrRefSignature(existingRef);
+                return new TypeDefOrRefSignature(existingRef, existingRef.IsValueTypeOrDefault());
 
             // Build a new TypeReference
             var scope  = FindOrAddAssemblyRef(fullName, module);

@@ -15,6 +15,7 @@ namespace Krypton.Pipeline.Stages
         public void Run(DevirtualizationCtx Ctx)
         {
             var replaced = 0;
+            var replacedWithIssues = 0;
             var skippedByPolicy = 0;
             var skippedBySemanticGate = 0;
             var skippedByIlSafetyGate = 0;
@@ -133,6 +134,8 @@ namespace Krypton.Pipeline.Stages
                                 $"Verifiable-IL repair improved {method.Parent.FullName}: cil {repair.InitialCilIssues}->{repair.FinalCilIssues}, dnlib {repair.InitialDnlibIssues}->{repair.FinalDnlibIssues}, iter={repair.IterationsApplied}, changes={repair.ChangesApplied}.");
                         }
                     }
+                    method.CilIssueCount = cilIssueCount;
+                    method.DnlibIssueCount = dnlibIssueCount;
                     if (IsEnvironmentEnabled("KRYPTON_LOG_REPLACEMENT_ISSUES") &&
                         (cilIssueCount > 0 || dnlibIssueCount > 0))
                     {
@@ -215,10 +218,18 @@ namespace Krypton.Pipeline.Stages
 
                 method.Parent.CilMethodBody = method.RecompiledBody;
                 Ctx.Options.Logger.Info($"Replaced method body: {method.Parent.FullName}");
+                if (cilIssueCount > 0 || dnlibIssueCount > 0)
+                {
+                    replacedWithIssues++;
+                    Ctx.Options.Logger.Warning(
+                        $"  that body has stack problems and may not run (cil issues={cilIssueCount}, dnlib issues={dnlibIssueCount}).");
+                }
                 replaced++;
             }
 
             Ctx.Options.Logger.Info($"Method bodies replaced: {replaced}");
+            if (replacedWithIssues > 0)
+                Ctx.Options.Logger.Warning($"Method bodies replaced despite stack problems: {replacedWithIssues}");
             Ctx.ReplacedMethodCount = replaced;
             if (skippedByPolicy > 0)
                 Ctx.Options.Logger.Info($"Method bodies skipped by replacement policy: {skippedByPolicy}");

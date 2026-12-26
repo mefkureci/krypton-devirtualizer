@@ -27,5 +27,10 @@ namespace Krypton.Core
         public ILogger Logger { get; set; }
         public string OutPath { get; set; }
         public bool StrictDiagnostics { get; set; }
+
+        // Runtime-assisted stages load and run the input assembly on this machine.
+        // Off by default: the input may be malware.
+        public bool AllowExecution { get; set; } = string.Equals(
+            Environment.GetEnvironmentVariable("KRYPTON_ALLOW_EXECUTION"), "1", StringComparison.Ordinal);
     }
 }

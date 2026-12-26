@@ -13,14 +13,11 @@ namespace Krypton.Tests
 {
     public class SampleRegressionTests
     {
-        [Fact]
+        [SampleFact]
         [Trait("Category", "Regression")]
         public void Devirtualize_KnownSamples_WhenAvailable()
         {
             var samplePaths = DiscoverSamplePaths();
-            if (samplePaths.Count == 0)
-                return;
-
             var repoRoot = ResolveRepoRoot();
             var runnerPath = FindRunnerExecutable(repoRoot);
 
@@ -34,12 +31,17 @@ namespace Krypton.Tests
                 var devirtualizer = new Devirtualizer(ctx);
 
                 devirtualizer.Devirtualize();
+                devirtualizer.Save();
 
                 Assert.NotNull(ctx.VirtualizedMethods);
                 Assert.True(ctx.VirtualizedMethods.Count > 0, $"No VM methods found for sample: {samplePath}");
 
-                if (!File.Exists(options.OutPath))
-                    continue; // nothing to structurally/behaviorally check without an output file
+                Assert.True(devirtualizer.OutputWritten, $"No output was written for sample: {samplePath}");
+                Assert.NotEmpty(AsmResolver.DotNet.ModuleDefinition.FromFile(options.OutPath).GetAllTypes());
+
+                // Everything below runs the sample, so it needs the same permission as the tool.
+                if (!options.AllowExecution)
+                    continue;
 
                 if (runnerPath != null)
                 {
@@ -58,7 +60,8 @@ namespace Krypton.Tests
         private static string ResolveRepoRoot()
         {
             var baseDir = AppContext.BaseDirectory;
-            return Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", ".."));
+            // <root>/Krypton.Tests/bin/<configuration>/net8.0/
+            return Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", ".."));
         }
 
         private static string FindRunnerExecutable(string repoRoot)
@@ -78,20 +81,11 @@ namespace Krypton.Tests
         {
             try
             {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = runnerPath,
-                    Arguments = $"--standalone-check \"{targetPath}\"",
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true,
-                };
-                using var proc = Process.Start(psi);
-                if (proc == null)
-                    return false;
-                proc.WaitForExit(60_000);
-                return proc.HasExited && proc.ExitCode == 0;
+                var psi = new ProcessStartInfo(runnerPath);
+                psi.ArgumentList.Add("--standalone-check");
+                psi.ArgumentList.Add(targetPath);
+                return RunnerInvoker.RunProcess(psi, TimeSpan.FromSeconds(60), out var exitCode, out _, out _) &&
+                       exitCode == 0;
             }
             catch
             {
@@ -105,18 +99,18 @@ namespace Krypton.Tests
                 string.Equals(r.Name, "System.Windows.Forms", StringComparison.OrdinalIgnoreCase));
         }
 
-        private List<string> DiscoverSamplePaths()
+        internal static List<string> DiscoverSamplePaths()
         {
             var knownSamples = new[]
             {
                 "Crackme.exe",
                 "awesome_msil.exe",
                 "Offline_sales_bills_msil.exe",
+                "WindowsFormsApplication37.exe",
                 "WindowsFormsApplication41.exe"
             };
 
-            var baseDir = AppContext.BaseDirectory;
-            var repoRoot = Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", ".."));
+            var repoRoot = ResolveRepoRoot();
             var workspaceRoot = Path.GetFullPath(Path.Combine(repoRoot, ".."));
 
             var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -124,6 +118,9 @@ namespace Krypton.Tests
                 repoRoot,
                 workspaceRoot
             };
+            var configured = Environment.GetEnvironmentVariable("KRYPTON_SAMPLES");
+            if (!string.IsNullOrWhiteSpace(configured))
+                candidates.Add(configured);
 
             var results = new List<string>();
             foreach (var root in candidates)
@@ -143,7 +140,7 @@ namespace Krypton.Tests
             return results;
         }
 
-        private bool IsManagedAssembly(string path)
+        private static bool IsManagedAssembly(string path)
         {
             try
             {
@@ -154,6 +151,16 @@ namespace Krypton.Tests
             catch
             {
                 return false;
+            }
+        }
+
+        // Without samples the test shows up as skipped; passing would claim a check that never ran.
+        private sealed class SampleFactAttribute : FactAttribute
+        {
+            public SampleFactAttribute()
+            {
+                if (DiscoverSamplePaths().Count == 0)
+                    Skip = "No sample found. Put one in the repository folder or set KRYPTON_SAMPLES to its folder.";
             }
         }
 
