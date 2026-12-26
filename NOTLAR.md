@@ -650,7 +650,7 @@ bunu `null`'a çeviriyor. Yeni kodda da bu uzantılar kullanılmalı. Bağlanmam
 `CilMethodBody` üzerinde `ret` için pop sayısı 0 döner; `Ret` bu yüzden elle ele alınıyor.
 
 **Diğer düzeltmeler:**
-- Kanıt dosyaları `<dosya>.sha256` ile girdiye bağlı; damgasız eski dump'lar kullanılmaz.
+- Kanıt dosyaları girdiye adındaki SHA-256 başıyla bağlı (`<ad>-<hash>-*.json`); eski adlı dump'lar kullanılmaz.
 - Runner'a süre sınırı (300 sn, `KRYPTON_RUNNER_TIMEOUT_SECONDS`), form görüntüsüne 60 sn.
 - `ResourceParser`: metot kayıtlarının en az yarısı gerçekten çözülmeli.
 - VM yükü olmayan örnekte yalnız VM aşamaları atlanır. Tek bozuk metot koşuyu durdurmaz.
@@ -671,3 +671,10 @@ bunu `null`'a çeviriyor. Yeni kodda da bu uzantılar kullanılmalı. Bağlanmam
 1'i IL kapısında kaldı (öncekiyle aynı); vm ihlali 63 → 60. `_Slayed`: 15 → 7, çıktı önceki gibi
 yok. `0x07` her ikisinde `Conv_U8` yerine `EndFinally` oldu.
 **ÖLÇÜLMEDİ:** `--allow-execution` ile uçtan uca koşu (NecroBit, HCR, oracle).
+
+## 2026-12-26 — Yerel denetim çalışması ile GitHub'daki güvenlik işi birleştirildi
+
+Ayrıntı: `docs/tutorials/birlestirme-2026-12-26.md`.
+- Runner'ı başlatan tek yer `RunnerInvoker`; süreci `LimitedProcess` yönetir (2 GB, artık süreçler kapanır).
+- `<dosya>.sha256` damgası kaldırıldı, bağ dosya adındaki hash ile kuruluyor.
+- Başarısız ya da süresi dolan yakalamanın dosyası silinir; yoksa sonraki koşu onu tamamlanmış sanardı.

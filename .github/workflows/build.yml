@@ -1,0 +1,41 @@
+name: Build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Build
+        shell: pwsh
+        run: .\build-all.ps1 -Configuration Release
+      - name: Test
+        shell: pwsh
+        run: dotnet test Krypton.Tests\Krypton.Tests.csproj -c Release --logger "console;verbosity=normal"
+      - name: Command line
+        shell: pwsh
+        run: |
+          $krypton = 'Krypton\bin\Release\net8.0\Krypton.dll'
+          if (!(Test-Path 'Krypton\bin\Release\net8.0\Krypton.Runner.exe')) { throw 'Krypton.Runner.exe is missing' }
+          function Check($expected, [string[]]$arguments) {
+            dotnet $krypton @arguments --no-pause
+            if ($LASTEXITCODE -ne $expected) { throw "exit code $LASTEXITCODE, expected $expected" }
+            Write-Host "OK exit code $expected : $arguments"
+          }
+          Check 0 '--help'
+          Check 1 'missing.exe'
+          Check 1 '--alow-execution'
+          Check 1 '--output'
+          exit 0
+      - uses: actions/upload-artifact@v5
+        with:
+          name: krypton-net8.0
+          path: Krypton/bin/Release/net8.0

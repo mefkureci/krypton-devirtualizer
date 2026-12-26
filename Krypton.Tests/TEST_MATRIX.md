@@ -10,7 +10,8 @@
 
 - `dotnet test Krypton.sln`
   - Runs assembly load smoke test for managed PE output compatibility.
-  - Runs sample-based regression for known local samples (`Crackme.exe`, `awesome_msil.exe`, `Offline_sales_bills_msil.exe`, `WindowsFormsApplication41.exe`) when present.
+  - Runs sample-based regression for known local samples (`Crackme.exe`, `awesome_msil.exe`, `Offline_sales_bills_msil.exe`, `WindowsFormsApplication37.exe`, `WindowsFormsApplication41.exe`) in the repository folder, its parent or the folder in `KRYPTON_SAMPLES`; skipped if there's none. It's static by default. With `KRYPTON_TEST_ALLOW_EXECUTION=1` it also runs the samples' code and compares the behavior.
+  - Checks that the target isn't run without `--allow-execution`, and that `Krypton.Runner` is killed if it hangs.
 
 ## IL Verification Pass
 

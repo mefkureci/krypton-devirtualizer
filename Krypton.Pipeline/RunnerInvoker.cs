@@ -1,10 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Threading.Tasks;
 using Krypton.Core;
 
 namespace Krypton.Pipeline
@@ -15,7 +12,6 @@ namespace Krypton.Pipeline
     internal static class RunnerInvoker
     {
         private const int DefaultTimeoutSeconds = 300;
-        private const string StampSuffix = ".sha256";
 
         public static bool CanExecute(DevirtualizationCtx ctx)
         {
@@ -42,35 +38,19 @@ namespace Krypton.Pipeline
             return candidates.Select(Path.GetFullPath).FirstOrDefault(File.Exists);
         }
 
-        // True when a dump was captured from exactly this input. Dumps are found by file
-        // name, and two different samples are often both called sample.exe.
-        public static bool HasFreshEvidence(DevirtualizationCtx ctx, string evidencePath)
-        {
-            try
-            {
-                var stampPath = evidencePath + StampSuffix;
-                return File.Exists(evidencePath) && File.Exists(stampPath) &&
-                       string.Equals(
-                           File.ReadAllText(stampPath).Trim(),
-                           HashInput(ctx.Options.FilePath),
-                           StringComparison.OrdinalIgnoreCase);
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        public static void StampEvidence(DevirtualizationCtx ctx, string evidencePath)
-        {
-            File.WriteAllText(evidencePath + StampSuffix, HashInput(ctx.Options.FilePath));
-        }
+        // Capture paths come from DevirtualizationOptions.GetCapturePath: the name contains the
+        // hash of the input, so a file at that path was captured from exactly this input.
+        public static bool HasEvidence(string evidencePath) => File.Exists(evidencePath);
 
         // Evidence already captured from this input (for example inside a VM and copied over)
         // is used as is; otherwise the runner captures it when execution is allowed.
         public static bool Obtain(DevirtualizationCtx ctx, string mode, string outputPath, string logPrefix)
         {
-            return HasFreshEvidence(ctx, outputPath) || Invoke(ctx, mode, outputPath, logPrefix);
+            if (!HasEvidence(outputPath))
+                return Invoke(ctx, mode, outputPath, logPrefix);
+
+            ctx.Options.Logger.Info($"[{logPrefix}] Using the earlier capture {outputPath}");
+            return true;
         }
 
         // mode == null selects the runner's default dynamic-method dump.
@@ -102,74 +82,42 @@ namespace Krypton.Pipeline
             {
                 // A leftover file must never pass for this run's result.
                 File.Delete(outputPath);
-                File.Delete(outputPath + StampSuffix);
 
-                var psi = new ProcessStartInfo { FileName = runnerPath };
+                var arguments = new List<string>();
                 if (mode != null)
-                    psi.ArgumentList.Add(mode);
-                psi.ArgumentList.Add(ctx.Options.FilePath);
-                psi.ArgumentList.Add(outputPath);
-                foreach (var argument in extraArgs ?? Array.Empty<string>())
-                    psi.ArgumentList.Add(argument);
+                    arguments.Add(mode);
+                arguments.Add(ctx.Options.FilePath);
+                arguments.Add(outputPath);
+                arguments.AddRange(extraArgs ?? Array.Empty<string>());
 
                 var timeout = TimeSpan.FromSeconds(GetTimeoutSeconds());
-                if (!RunProcess(psi, timeout, out var exitCode, out var stdout, out var stderr))
+                var result = LimitedProcess.Run(runnerPath, arguments, timeout);
+
+                if (logOutput)
+                    foreach (var line in SplitLines(result.Output))
+                        logger.Info($"  [{logPrefix}] {line}");
+                foreach (var line in SplitLines(result.Error))
+                    logger.Warning($"  [{logPrefix}/err] {line}");
+
+                if (result.TimedOut)
                 {
                     logger.Warning(
                         $"[{logPrefix}] Runner did not finish within {timeout.TotalSeconds:F0}s and was stopped " +
                         "(KRYPTON_RUNNER_TIMEOUT_SECONDS changes the limit).");
-                    return false;
                 }
 
-                if (logOutput)
-                    foreach (var line in SplitLines(stdout))
-                        logger.Info($"  [{logPrefix}] {line}");
-                foreach (var line in SplitLines(stderr))
-                    logger.Warning($"  [{logPrefix}/err] {line}");
+                if (result.ExitCode == 0 && File.Exists(outputPath))
+                    return true;
 
-                if (exitCode != 0 || !File.Exists(outputPath))
-                    return false;
-
-                StampEvidence(ctx, outputPath);
-                return true;
+                // It may be incomplete, and a later run would take it for a finished capture.
+                File.Delete(outputPath);
+                return false;
             }
             catch (Exception ex)
             {
                 logger.Warning($"[{logPrefix}] Runner invocation failed: {ex.Message}");
                 return false;
             }
-        }
-
-        // Returns false when the process had to be killed. Both pipes are drained while
-        // waiting: reading them first would block for as long as the target keeps running.
-        internal static bool RunProcess(
-            ProcessStartInfo startInfo,
-            TimeSpan timeout,
-            out int exitCode,
-            out string stdout,
-            out string stderr)
-        {
-            startInfo.UseShellExecute = false;
-            startInfo.RedirectStandardOutput = true;
-            startInfo.RedirectStandardError = true;
-            startInfo.CreateNoWindow = true;
-
-            using var process = Process.Start(startInfo);
-            var outTask = process.StandardOutput.ReadToEndAsync();
-            var errTask = process.StandardError.ReadToEndAsync();
-            var finished = process.WaitForExit((int) timeout.TotalMilliseconds);
-            if (!finished)
-            {
-                try { process.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) { /* it exited in between */ }
-            }
-
-            // A process the target started can keep the pipes open after the runner ends.
-            Task.WhenAll(outTask, errTask).Wait(TimeSpan.FromSeconds(5));
-            stdout = outTask.IsCompletedSuccessfully ? outTask.Result : string.Empty;
-            stderr = errTask.IsCompletedSuccessfully ? errTask.Result : string.Empty;
-            exitCode = finished ? process.ExitCode : -1;
-            return finished;
         }
 
         private static int GetTimeoutSeconds()
@@ -182,12 +130,5 @@ namespace Krypton.Pipeline
 
         private static IEnumerable<string> SplitLines(string text) =>
             text.Split('\n').Select(line => line.TrimEnd()).Where(line => line.Length > 0);
-
-        private static string HashInput(string path)
-        {
-            using var stream = File.OpenRead(path);
-            using var sha = SHA256.Create();
-            return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", string.Empty);
-        }
     }
 }

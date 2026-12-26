@@ -74,7 +74,7 @@ namespace Krypton.Pipeline.Stages
             if (opBytes.Count == 0 || opBytes.Count > MaxSolverOpBytes)
                 return;
 
-            var truth = ReadRuntimeIntFields(ctx, originalPath);
+            var truth = ReadRuntimeIntFields(ctx);
             if (truth.Count == 0)
                 return;
 
@@ -282,12 +282,12 @@ namespace Krypton.Pipeline.Stages
         private static bool IsInt32Field(FieldDefinition field) =>
             field.Signature?.FieldType?.ElementType == AsmResolver.PE.DotNet.Metadata.Tables.ElementType.I4;
 
-        private Dictionary<uint, int> ReadRuntimeIntFields(DevirtualizationCtx ctx, string originalPath)
+        private Dictionary<uint, int> ReadRuntimeIntFields(DevirtualizationCtx ctx)
         {
             var result = new Dictionary<uint, int>();
-            var outPath = Path.ChangeExtension(originalPath, null) + "-opcode-truth-fields.json";
+            var outPath = ctx.Options.GetCapturePath("opcode-truth-fields.json");
 
-            if (!RunnerInvoker.HasFreshEvidence(ctx, outPath) &&
+            if (!RunnerInvoker.HasEvidence(outPath) &&
                 !RunnerInvoker.Invoke(ctx, "--dump-fields", outPath, "FieldTruth", logOutput: false))
             {
                 return result;

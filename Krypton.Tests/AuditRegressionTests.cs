@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using AsmResolver.DotNet;
@@ -343,34 +342,10 @@ namespace Krypton.Tests
         {
             var ctx = ContextFor(new ModuleDefinition("x.dll"));
             var output = Path.Combine(_dir, "dump.json");
-            File.WriteAllText(output, "old");
 
             Assert.False(RunnerInvoker.CanExecute(ctx));
             Assert.False(RunnerInvoker.Obtain(ctx, "--necrobit-dump", output, "Test"));
             Assert.Contains(((ListLogger) ctx.Options.Logger).Lines, l => l.Contains("--allow-execution"));
-        }
-
-        [Fact]
-        public void Evidence_IsUsedOnlyForTheInputItCameFrom()
-        {
-            var ctx = ContextFor(new ModuleDefinition("x.dll"));
-            var output = Path.Combine(_dir, "dump.json");
-            File.WriteAllText(output, "{}");
-            RunnerInvoker.StampEvidence(ctx, output);
-            Assert.True(RunnerInvoker.HasFreshEvidence(ctx, output));
-
-            File.AppendAllText(ctx.Options.FilePath, "another sample under the same name");
-            Assert.False(RunnerInvoker.HasFreshEvidence(ctx, output));
-        }
-
-        [Fact]
-        public void RunProcess_StopsAProcessThatDoesNotEnd()
-        {
-            var watch = Stopwatch.StartNew();
-            var finished = RunnerInvoker.RunProcess(
-                new ProcessStartInfo("ping", "-n 60 127.0.0.1"), TimeSpan.FromSeconds(1), out _, out _, out _);
-            Assert.False(finished);
-            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20));
         }
 
         [Fact]

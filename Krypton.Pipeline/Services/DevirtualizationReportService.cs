@@ -26,6 +26,8 @@ namespace Krypton.Pipeline.Services
             sb.AppendLine("Krypton Disassembly Report");
             sb.AppendLine("=========================");
             sb.AppendLine($"Input: {ctx.Options.FilePath}");
+            sb.AppendLine($"Input SHA-256: {ctx.Options.InputSha256}");
+            sb.AppendLine($"Target code executed: {(ctx.Options.AllowExecution ? "yes" : "no")}");
             sb.AppendLine($"Methods: {ctx.VirtualizedMethods.Count}");
             sb.AppendLine();
 

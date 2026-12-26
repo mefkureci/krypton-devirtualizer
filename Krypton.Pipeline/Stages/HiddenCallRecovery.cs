@@ -103,7 +103,7 @@ namespace Krypton.Pipeline.Stages
             }
 
             // ── 1-2. Capture (or reuse) the runtime dump ─────────────────────────
-            string dumpPath = Path.ChangeExtension(originalPath, null) + "-dynamic-dump.json";
+            string dumpPath = ctx.Options.GetCapturePath("dynamic-dump.json");
             if (!RunnerInvoker.Obtain(ctx, null, dumpPath, "HCR"))
                 return;
 
@@ -116,7 +116,7 @@ namespace Krypton.Pipeline.Stages
             }
             ctx.Options.Logger.Info($"[HCR] Built callee map with {calleeMap.Count} entries.");
 
-            // ── 4. Patch methods in the module ───────────────────────────────────
+            // ── 3. Patch methods in the module ───────────────────────────────────
             if (ctx.Module == null)
             {
                 ctx.Options.Logger.Warning("[HCR] Module not available — skipping.");
@@ -154,7 +154,7 @@ namespace Krypton.Pipeline.Stages
             ctx.Options.Logger.Success(
                 $"[HCR] Recovered {patchedCalls} hidden call(s) in {patchedMethods} method(s).");
             ctx.RecoveredItemCount += patchedCalls;
-            WriteSiteReport(originalPath, calleeMap, siteResults, ctx);
+            WriteSiteReport(calleeMap, siteResults, ctx);
         }
 
         // ──────────────────────────────────────────────────────────────────────────
@@ -511,14 +511,13 @@ namespace Krypton.Pipeline.Stages
         }
 
         private static void WriteSiteReport(
-            string originalPath,
             Dictionary<int, CalleeDescriptor> calleeMap,
             IList<HiddenCallSiteResult> sites,
             DevirtualizationCtx ctx)
         {
             try
             {
-                var path = Path.ChangeExtension(originalPath, null) + "-hidden-call-report.txt";
+                var path = ctx.Options.GetCapturePath("hidden-call-report.txt");
                 var sb = new StringBuilder();
                 sb.AppendLine("Krypton HiddenCallRecovery report");
                 sb.AppendLine("================================");

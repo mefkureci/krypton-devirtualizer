@@ -27,6 +27,7 @@ namespace Krypton.Tests
                 {
                     StrictDiagnostics = false
                 };
+                options.AllowExecution |= Environment.GetEnvironmentVariable("KRYPTON_TEST_ALLOW_EXECUTION") == "1";
                 var ctx = new DevirtualizationCtx(options);
                 var devirtualizer = new Devirtualizer(ctx);
 
@@ -81,11 +82,8 @@ namespace Krypton.Tests
         {
             try
             {
-                var psi = new ProcessStartInfo(runnerPath);
-                psi.ArgumentList.Add("--standalone-check");
-                psi.ArgumentList.Add(targetPath);
-                return RunnerInvoker.RunProcess(psi, TimeSpan.FromSeconds(60), out var exitCode, out _, out _) &&
-                       exitCode == 0;
+                return LimitedProcess.Run(
+                    runnerPath, new[] { "--standalone-check", targetPath }, TimeSpan.FromSeconds(60)).ExitCode == 0;
             }
             catch
             {

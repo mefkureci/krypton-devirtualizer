@@ -21,14 +21,10 @@ namespace Krypton.Tests
                 KnownPlaintextCryptoAnchoring.Evaluate(VMOpCode.Add, -1006765862, -1763765167));
         }
 
-        [Fact]
+        [ArtifactFact]
         public void CSharpDecrypt_MatchesResearchReference_WhenSampleArtifactIsAvailable()
         {
-            var root = FindRepositoryRoot();
-            var path = Path.Combine(root, "work", "resdump", "ErrorParameter.bin");
-            if (!File.Exists(path))
-                return;
-
+            var path = ArtifactPath();
             var key = Convert.FromHexString(
                 "9e93978ca54f63fa768755943b8927697b1e6a2fe8742471b8cd4e424d2d0e60");
             var iv = Convert.FromHexString("8f843b47eb771da5a94f8f101df2436d");
@@ -39,6 +35,19 @@ namespace Krypton.Tests
             Assert.Equal(
                 "ad71c6541bccbc367308fc8334c6ef94237c17d3fc491c6541be674b33b6d1aa",
                 Convert.ToHexString(SHA256.HashData(plaintext)).ToLowerInvariant());
+        }
+
+        private static string ArtifactPath() =>
+            Path.Combine(FindRepositoryRoot(), "work", "resdump", "ErrorParameter.bin");
+
+        // Reported as skipped, not as passed, if there's nothing to test
+        private sealed class ArtifactFactAttribute : FactAttribute
+        {
+            public ArtifactFactAttribute()
+            {
+                if (!File.Exists(ArtifactPath()))
+                    Skip = "The sample artifact isn't in the repository";
+            }
         }
 
         private static string FindRepositoryRoot()
