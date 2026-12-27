@@ -18,7 +18,7 @@ namespace Krypton.Tests
     // Expected if every body, number, override and reference in the output is right.
     public sealed class RunnableOutputTests : IDisposable
     {
-        private const int Expected = 100;
+        private const int Expected = 104;
         private const string VirtualName = "\u00e9\u00e8\u00ea\u00eb";
 
         // ldc.i4.s 42; ret
@@ -172,6 +172,8 @@ namespace Krypton.Tests
             Assert.Equal(2, Find("Large").CilMethodBody.MaxStack);
             Assert.DoesNotContain(Find("Large").CilMethodBody.Instructions, i => i.OpCode.Code == CilCode.Ldfld);
 
+            Assert.True(Find("Dispose").CilMethodBody.Instructions.Count == 3, log);
+
             var overriding = module.GetAllTypes().Single(t => t.Name == "Derived").Methods.Single(m => m.IsVirtual);
             var overridden = module.GetAllTypes().Single(t => t.Name == "Shape").Methods.Single(m => m.IsVirtual);
             Assert.NotEqual(VirtualName, overriding.Name);
@@ -295,6 +297,30 @@ namespace Krypton.Tests
                 new TypeSpecification(new GenericInstanceTypeSignature(generic, false, Of(lib.String))),
                 "\u00fc\u00fb\u00f9", MethodSignature.CreateStatic(lib.Int32));
 
+            // Its static constructor makes it look like a part of the protection, and only the
+            // framework calls its override, like Dispose of a form.
+            var stream = Type("System.IO", "Stream");
+            var memoryStream = Type("System.IO", "MemoryStream");
+            var closing = Define("Closing", memoryStream);
+            var closed = new FieldDefinition("Closed", FieldAttributes.Public | FieldAttributes.Static, lib.Int32);
+            closing.Fields.Add(closed);
+            var closingCtor = Ctor(closing,
+                new MemberReference(memoryStream, ".ctor", MethodSignature.CreateInstance(lib.Void)));
+            AddMethod(closing, ".cctor", lib.Void, c =>
+            {
+                c.Add(CilOpCodes.Call, new MemberReference(Type("System.Runtime.CompilerServices", "RuntimeHelpers"),
+                    "get_OffsetToStringData", MethodSignature.CreateStatic(lib.Int32)));
+                c.Add(CilOpCodes.Pop);
+                c.Add(CilOpCodes.Ret);
+            }, ctorFlags | MethodAttributes.Static);
+            var dispose = new MethodDefinition("Dispose", MethodAttributes.Family | MethodAttributes.Virtual |
+                MethodAttributes.HideBySig, MethodSignature.CreateInstance(lib.Void, Of(lib.Boolean)));
+            dispose.CilMethodBody = new CilMethodBody();
+            dispose.CilMethodBody.Instructions.Add(CilOpCodes.Ldc_I4_4);
+            dispose.CilMethodBody.Instructions.Add(CilOpCodes.Stsfld, closed);
+            dispose.CilMethodBody.Instructions.Add(CilOpCodes.Ret);
+            closing.Methods.Add(dispose);
+
             var program = Define("Program", lib.Object.Type);
             var tiny = AddMethod(program, "Tiny", lib.Int32, c =>
             {
@@ -309,7 +335,8 @@ namespace Krypton.Tests
             fat.CilMethodBody.LocalVariables.Add(new CilLocalVariable(lib.Int32));
 
             var hashtable = Type("System.Collections", "Hashtable");
-            var table = new FieldDefinition("Bodies", FieldAttributes.Public | FieldAttributes.Static, Class(hashtable));
+            // Reactor declares it as an object
+            var table = new FieldDefinition("Bodies", FieldAttributes.Public | FieldAttributes.Static, lib.Object);
             program.Fields.Add(table);
             var systemType = Type("System", "Type");
             var systemModule = Type("System.Reflection", "Module");
@@ -347,7 +374,7 @@ namespace Krypton.Tests
                 c.Add(CilOpCodes.Ret);
             }, ctorFlags | MethodAttributes.Static);
 
-            // 42 + 50 + 5 + 3 = 100
+            // 42 + 50 + 5 + 3 + 4 = 104
             module.ManagedEntryPointMethod = AddMethod(program, "Main", lib.Int32, c =>
             {
                 c.Add(CilOpCodes.Call, tiny);
@@ -357,6 +384,10 @@ namespace Krypton.Tests
                 c.Add(CilOpCodes.Callvirt, shapeValue);
                 c.Add(CilOpCodes.Add);
                 c.Add(CilOpCodes.Call, genericCall);
+                c.Add(CilOpCodes.Add);
+                c.Add(CilOpCodes.Newobj, closingCtor);
+                c.Add(CilOpCodes.Callvirt, new MemberReference(stream, "Dispose", MethodSignature.CreateInstance(lib.Void)));
+                c.Add(CilOpCodes.Ldsfld, closed);
                 c.Add(CilOpCodes.Add);
                 c.Add(CilOpCodes.Ret);
             });
