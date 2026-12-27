@@ -12,7 +12,7 @@
 
   <ItemGroup>
     <!-- dnlib handles DynamicMethod token resolution (DynamicScope internals) -->
-    <PackageReference Include="dnlib" Version="4.5.0" />
+    <PackageReference Include="dnlib" Version="5.0.0" />
     <!-- JSON serialization for dump output -->
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <!-- Harmony: runtime method patching (used to intercept Environment.Exit during form snapshot) -->
