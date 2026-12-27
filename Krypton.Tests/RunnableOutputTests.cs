@@ -43,6 +43,8 @@ namespace Krypton.Tests
             Assert.True(RunnerInvoker.FindExecutable() != null, "Krypton.Runner.exe not found, run build-all.ps1 first");
             var target = CreateProtectedTarget(out _);
             Assert.NotEqual(Expected, Run(target));
+            // The mark that browsers put on a downloaded file. .NET Framework refuses to load it by default.
+            File.WriteAllText(target + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
 
             var output = Devirtualize(target, allowExecution: true);
 
