@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Krypton.Core;
 using Krypton.Pipeline;
 using Console = Colorful.Console;
@@ -64,6 +65,11 @@ namespace Krypton
                     {
                         logger.Error("No output assembly was written.");
                         Environment.ExitCode = ExitCodeNoOutput;
+                    }
+                    else if (devirtualizer.FailedCaptures.Any())
+                    {
+                        logger.Error("Capture failed: " + string.Join(", ", devirtualizer.FailedCaptures) +
+                                     ". The output is incomplete and probably doesn't run. The reason is in the lines with /err].");
                     }
                     else if (!opts.AllowExecution)
                     {

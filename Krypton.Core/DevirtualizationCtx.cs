@@ -18,6 +18,9 @@ namespace Krypton.Core
         }
 
         public DevirtualizationOptions Options { get; set; }
+
+        // Steps that were allowed to run the target and got nothing from it
+        public ISet<string> FailedCaptures { get; } = new SortedSet<string>(StringComparer.Ordinal);
         public ModuleDefinition Module { get; set; }
         public VmResourceData ResourceData { get; set; }
         public ResourceParser Parser { get; set; }

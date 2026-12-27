@@ -48,6 +48,7 @@ namespace Krypton.Tests
 
             var output = Devirtualize(target, allowExecution: true);
 
+            Assert.DoesNotContain(_log, line => line.Contains("/err]"));
             Assert.Equal(Expected, Run(output));
             CheckBodies(output);
         }

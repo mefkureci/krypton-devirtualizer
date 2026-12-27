@@ -704,3 +704,9 @@ Ayrıntı: `docs/tutorials/calisan-cikti.md`. Tek adım: `Krypton-Calistir.cmd`.
 **Ölçüm (laboratuvar, Windows dışında elde edilen yakalamalarla, NET_Reactor_Unpack_Me):** 689 gövde, 1244 gizli
 çağrı, 52 metin, 93 sayı. CoreCLR'da geçersiz metot 0. Pencere açıldı, düğme çalıştı.
 **ÖLÇÜLMEDİ:** bu örneğin Windows'ta gerçek Runner ile yakalanması; .NET Framework'te açılışı; ikinci bir korumalı örnek.
+
+## 2026-12-27 — İnternetten inen hedef
+
+İlk gerçek Windows denemesinde (NET_Reactor_Unpack_Me) NecroBit yakalaması `0x80131515` ile hiç başlamadı: dosyada
+"internetten geldi" işareti vardı. `Krypton.Runner/App.config` ile çözüldü. Hata önce CI'da üretildi (100 yerine 8).
+Yakalama başarısız olursa Krypton artık sonda `Capture failed: ...` yazıyor; önce yalnızca ara satırlarda görünüyordu.

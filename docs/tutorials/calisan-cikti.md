@@ -12,6 +12,7 @@ Hataların her biri bir sonrakini gizliyordu.
 
 | Belirti | Kök neden | Çözüm |
 |---|---|---|
+| Runner'da `FileLoadException 0x80131515`, hiçbir gövde yakalanmıyor | Tarayıcıyla inen dosyada Windows'un "internetten geldi" işareti var (`Zone.Identifier`); .NET Framework böyle dosyayı `LoadFrom` ile yüklemez | `Krypton.Runner/App.config`: `loadFromRemoteSources`. Test hedefi de artık bu işareti taşıyor |
 | `MethodBody is already assigned`, hiçbir gövde geri konmuyor | AsmResolver 6'da bir gövdenin tek sahibi olabilir | `SetBody` önce eski sahibinden ayırır |
 | Gövdelerin yarısı bulunamıyor | Tablonun anahtarı kodun adresi: başlık 1 **veya 12** bayt | Runner ikisini de dener |
 | Yerel değişkenler ve `try/catch` eksik | Bunlar başlıkta, koruma başlığı bellekte düzeltiyor | Runner bellekteki başlığı da kaydeder |

@@ -74,6 +74,7 @@ namespace Krypton.Pipeline
             var runnerPath = FindExecutable();
             if (runnerPath == null)
             {
+                ctx.FailedCaptures.Add(logPrefix);
                 logger.Warning($"[{logPrefix}] Krypton.Runner.exe not found.");
                 return false;
             }
@@ -110,11 +111,13 @@ namespace Krypton.Pipeline
                     return true;
 
                 // It may be incomplete, and a later run would take it for a finished capture.
+                ctx.FailedCaptures.Add(logPrefix);
                 File.Delete(outputPath);
                 return false;
             }
             catch (Exception ex)
             {
+                ctx.FailedCaptures.Add(logPrefix);
                 logger.Warning($"[{logPrefix}] Runner invocation failed: {ex.Message}");
                 return false;
             }

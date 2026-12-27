@@ -105,6 +105,8 @@ namespace Krypton.Pipeline
         public bool InventoryOnlyCompleted { get; private set; }
         public bool OutputWritten { get; private set; }
 
+        public IEnumerable<string> FailedCaptures => Ctx.FailedCaptures;
+
         public void Devirtualize()
         {
             foreach (var stage in Stages)
