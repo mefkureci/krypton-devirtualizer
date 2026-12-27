@@ -48,15 +48,12 @@ public static class Proxies
     public static int Number = 5;
 }
 
-public static class Guard
-{
-    static Guard() { Environment.Exit(77); }
-}
-
 public static class Program
 {
     public static int Main() { return Proxies.Hidden(""a""); }
 }";
+
+        private const string Guard = "public static class Guard { static Guard() { System.Environment.Exit(77); } }";
 
         private readonly string _directory = Directory.CreateTempSubdirectory("krypton-capture-").FullName;
 
@@ -70,7 +67,7 @@ public static class Program
         public void TheCodeOfAHiddenCallIsCaptured()
         {
             var output = Path.Combine(_directory, "dump.json");
-            Run(BuildTarget(), output);
+            Run(BuildTarget(Source), output);
 
             using var dump = JsonDocument.Parse(File.ReadAllText(output));
             var method = dump.RootElement.GetProperty("Methods").EnumerateArray()
@@ -98,7 +95,7 @@ public static class Program
         public void ATargetThatExits_DoesNotEndTheCapture()
         {
             var output = Path.Combine(_directory, "bodies.json");
-            Run(BuildTarget(), output, "--necrobit-dump");
+            Run(BuildTarget(Source + Guard), output, "--necrobit-dump");
         }
 
         private static void Run(string target, string output, params string[] mode)
@@ -110,11 +107,11 @@ public static class Program
             Assert.True(result.ExitCode == 0 && File.Exists(output), result.ExitCode + "\n" + result.Output + result.Error);
         }
 
-        private string BuildTarget()
+        private string BuildTarget(string code)
         {
             var source = Path.Combine(_directory, "target.cs");
             var target = Path.Combine(_directory, "target.exe");
-            File.WriteAllText(source, Source);
+            File.WriteAllText(source, code);
             var compiler = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
                 "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
             var result = LimitedProcess.Run(
