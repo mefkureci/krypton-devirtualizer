@@ -719,3 +719,12 @@ Yakalama başarısız olursa Krypton artık sonda `Capture failed: ...` yazıyor
 - `SONUÇ:` satırı artık `krypton-log.txt` içine de yazılıyor.
 - Laboratuvar aracı `object` alanlara da baktığı için ilk hata orada görünmemişti: laboratuvar yakalaması Runner'ı SINAMAZ.
 **ÖLÇÜLMEDİ:** zor kapanma Mono'da üretilemedi (iki çıktı da 0,1 sn), Windows'ta doğrulanmalı.
+
+## 2026-12-27 (3) — dnlib 5.0.0, Harmony 2.4.3
+
+Yalnız `Krypton.Runner` kullanıyor. Önce `RunnerCaptureTests` eski sürümlerle yeşil alındı (gizli çağrının gövdesi:
+yerel, `catch`, metot/alan/metin işlenenleri; kendini kapatan hedef), sonra her paket ayrı commit'te yükseltildi.
+Geri almak için ilgili commit'i `git revert` yeterli: `821e4b5` (Harmony), `0bce043` (dnlib). Kod değişikliği gerekmedi.
+**ÖLÇÜLMEDİ:** gerçek korumalı örnek (NET_Reactor_Unpack_Me) yeni sürümlerle Windows'ta.
+**AÇIK:** gizli çağrı yakalaması (Runner'ın varsayılan modu, `AssemblyRunner`) `ExitGuard` kurmuyor; açılışta
+`Environment.Exit` çağıran hedef bu adımı yarıda bitirir.
