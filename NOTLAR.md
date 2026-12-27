@@ -710,3 +710,12 @@ Ayrıntı: `docs/tutorials/calisan-cikti.md`. Tek adım: `Krypton-Calistir.cmd`.
 İlk gerçek Windows denemesinde (NET_Reactor_Unpack_Me) NecroBit yakalaması `0x80131515` ile hiç başlamadı: dosyada
 "internetten geldi" işareti vardı. `Krypton.Runner/App.config` ile çözüldü. Hata önce CI'da üretildi (100 yerine 8).
 Yakalama başarısız olursa Krypton artık sonda `Capture failed: ...` yazıyor; önce yalnızca ara satırlarda görünüyordu.
+
+## 2026-12-27 (2) — Boş yakalama ve zor kapanma
+
+İkinci Windows denemesi: laboratuvarda üretilen çıktı .NET Framework'te AÇILDI; Runner ile üretilen açılmadı.
+- Runner gövde tablosunu bulamadı (0 satır): tablo `object` türünde bir alanda. CI'da üretildi (104 yerine 12), düzeldi.
+- Temizlik adımı framework'ün çağırdığı ezilmiş metotları (`Dispose`, `OnPaint`, ...) boşaltıyordu, düzeldi.
+- `SONUÇ:` satırı artık `krypton-log.txt` içine de yazılıyor.
+- Laboratuvar aracı `object` alanlara da baktığı için ilk hata orada görünmemişti: laboratuvar yakalaması Runner'ı SINAMAZ.
+**ÖLÇÜLMEDİ:** zor kapanma Mono'da üretilemedi (iki çıktı da 0,1 sn), Windows'ta doğrulanmalı.

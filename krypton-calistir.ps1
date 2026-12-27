@@ -85,28 +85,33 @@ $native = Add-Type -PassThru -Name ErrorMode -Namespace Krypton -MemberDefinitio
     '[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint mode);'
 [void]$native::SetErrorMode(0x8003)
 
+function Write-Result([string]$message, [string]$color) {
+    Write-Host "SONUÇ: $message" -ForegroundColor $color
+    "SONUÇ: $message" | Out-File -FilePath $log -Append
+}
+
 Write-Host "Çıktı deneniyor (en çok $WaitSeconds saniye)..." -ForegroundColor Cyan
 $start = New-Object System.Diagnostics.ProcessStartInfo $output
 $start.UseShellExecute = $false
 $start.WorkingDirectory = $file.DirectoryName
 try { $process = [System.Diagnostics.Process]::Start($start) }
-catch { Write-Host "SONUÇ: ÇIKTI AÇILMADI: $($_.Exception.Message)" -ForegroundColor Red; exit 3 }
+catch { Write-Result "ÇIKTI AÇILMADI: $($_.Exception.Message)" Red; exit 3 }
 
 if (!$process.WaitForExit($WaitSeconds * 1000)) {
     $process.Refresh()
     if ($process.MainWindowHandle -ne 0) {
-        Write-Host "SONUÇ: ÇALIŞIYOR, penceresi açıldı: '$($process.MainWindowTitle)'" -ForegroundColor Green
+        Write-Result "ÇALIŞIYOR, penceresi açıldı: '$($process.MainWindowTitle)'" Green
     }
     else {
-        Write-Host 'SONUÇ: ÇALIŞIYOR (çökmedi, görünen bir penceresi yok).' -ForegroundColor Green
+        Write-Result 'ÇALIŞIYOR (çökmedi, görünen bir penceresi yok).' Green
     }
     exit 0
 }
 
 # Çökmelerin kodu negatiftir: 0xE0434352 (.NET hatası), 0xC0000005, 0x80131623 (FailFast)...
 if ($process.ExitCode -lt 0) {
-    Write-Host ('SONUÇ: ÇIKTI ÇÖKTÜ, kod 0x{0:X8}. Bu klasördeki logu ve raporu paylaşın: {1}' -f $process.ExitCode, $OutputDirectory) -ForegroundColor Red
+    Write-Result ('ÇIKTI ÇÖKTÜ, kod 0x{0:X8}. Bu klasördeki logu paylaşın: {1}' -f $process.ExitCode, $OutputDirectory) Red
     exit 3
 }
-Write-Host "SONUÇ: ÇÖKMEDEN KAPANDI, kod $($process.ExitCode). Pencereli bir programsa kendini kapatmış olabilir." -ForegroundColor Yellow
+Write-Result "ÇÖKMEDEN KAPANDI, kod $($process.ExitCode). Pencereli bir programsa kendini kapatmış olabilir." Yellow
 exit 0

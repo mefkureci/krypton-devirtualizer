@@ -7489,6 +7489,15 @@ namespace Krypton.Pipeline
             var reachable = new HashSet<AsmResolver.DotNet.MethodDefinition>();
             var queue = new Queue<AsmResolver.DotNet.MethodDefinition>();
 
+            // Once an object of a type exists, anything can call its virtual methods, also the
+            // framework: Dispose, OnPaint, ToString. No instruction in this module shows that.
+            void AddVirtualMethods(AsmResolver.DotNet.TypeDefinition type)
+            {
+                foreach (var candidate in type.Methods)
+                    if (candidate.IsVirtual)
+                        AddMethod(candidate);
+            }
+
             void AddMethod(AsmResolver.DotNet.MethodDefinition method)
             {
                 if (method == null || !allMethods.Contains(method))
@@ -7497,6 +7506,8 @@ namespace Krypton.Pipeline
                     return;
 
                 queue.Enqueue(method);
+                if (method.IsConstructor && !method.IsStatic && method.DeclaringType != null)
+                    AddVirtualMethods(method.DeclaringType);
 
                 if (method.DeclaringType != null && !runtimeTypes.Contains(method.DeclaringType))
                 {
@@ -7549,6 +7560,14 @@ namespace Krypton.Pipeline
                         TryResolveModuleMethod(descriptor, allMethods, out var callee))
                     {
                         AddMethod(callee);
+                    }
+
+                    // A struct can exist without a constructor, but only a boxed one has virtual calls.
+                    if ((instruction.OpCode.Code == CilCode.Box || instruction.OpCode.Code == CilCode.Constrained) &&
+                        instruction.Operand is ITypeDefOrRef boxed &&
+                        allTypes.FirstOrDefault(t => t.FullName == (boxed.ToTypeSignature().GetUnderlyingTypeDefOrRef()?.FullName)) is { } boxedType)
+                    {
+                        AddVirtualMethods(boxedType);
                     }
 
                     if (IsStaticFieldReferenceInstruction(instruction) &&

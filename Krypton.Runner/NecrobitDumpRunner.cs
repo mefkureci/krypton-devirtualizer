@@ -35,6 +35,15 @@ namespace Krypton.Runner
                 AddBodiesWrittenInPlace(assembly, methodsByRva.Values, rows);
                 AddShapes(assembly, rows);
 
+                // The code of these methods has to be somewhere, so finding none isn't a result.
+                var stubs = methodsByRva.Values.Count(m => m.StubSize > 0);
+                if (rows.Count == 0 && stubs > 10 && stubs * 2 > methodsByRva.Count)
+                {
+                    Console.Error.WriteLine("[NecroBit] " + stubs + " of " + methodsByRva.Count +
+                        " methods are empty in the file, but their code wasn't found in memory.");
+                    return 3;
+                }
+
                 var result = new NecrobitDumpResult
                 {
                     Assembly = Path.GetFullPath(targetPath),
@@ -161,7 +170,8 @@ namespace Krypton.Runner
                     IDictionary table;
                     try
                     {
-                        if (!typeof(IDictionary).IsAssignableFrom(field.FieldType))
+                        // The field can be declared as object, so what counts is the value.
+                        if (field.FieldType.IsValueType || field.FieldType == typeof(string))
                             continue;
 
                         table = field.GetValue(null) as IDictionary;

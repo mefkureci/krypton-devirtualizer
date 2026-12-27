@@ -311,6 +311,8 @@ namespace Krypton.Tests
                 c.Add(CilOpCodes.Call, new MemberReference(Type("System.Runtime.CompilerServices", "RuntimeHelpers"),
                     "get_OffsetToStringData", MethodSignature.CreateStatic(lib.Int32)));
                 c.Add(CilOpCodes.Pop);
+                c.Add(CilOpCodes.Newobj, stateCtor);
+                c.Add(CilOpCodes.Pop);
                 c.Add(CilOpCodes.Ret);
             }, ctorFlags | MethodAttributes.Static);
             var dispose = new MethodDefinition("Dispose", MethodAttributes.Family | MethodAttributes.Virtual |
