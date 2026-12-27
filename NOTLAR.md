@@ -726,5 +726,6 @@ Yalnız `Krypton.Runner` kullanıyor. Önce `RunnerCaptureTests` eski sürümler
 yerel, `catch`, metot/alan/metin işlenenleri; kendini kapatan hedef), sonra her paket ayrı commit'te yükseltildi.
 Geri almak için ilgili commit'i `git revert` yeterli: `821e4b5` (Harmony), `0bce043` (dnlib). Kod değişikliği gerekmedi.
 **ÖLÇÜLMEDİ:** gerçek korumalı örnek (NET_Reactor_Unpack_Me) yeni sürümlerle Windows'ta.
-**AÇIK:** gizli çağrı yakalaması (Runner'ın varsayılan modu, `AssemblyRunner`) `ExitGuard` kurmuyor; açılışta
-`Environment.Exit` çağıran hedef bu adımı yarıda bitirir.
+Gizli çağrı yakalaması (`AssemblyRunner`) `ExitGuard` kurmuyordu; açılışta `Environment.Exit` çağıran hedef Runner'ı
+kapatıyor, hiçbir şey yakalanmıyordu (CI'da kod 77). Artık kuruyor.
+**AÇIK:** `ExitGuard` yalnız `Environment.Exit`'i durdurur; `Environment.FailFast` ve `Process.Kill` hâlâ Runner'ı kapatır.

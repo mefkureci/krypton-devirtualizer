@@ -64,10 +64,15 @@ public static class Program
         }
 
         [WindowsFact]
-        public void TheCodeOfAHiddenCallIsCaptured()
+        public void TheCodeOfAHiddenCallIsCaptured() => CheckHiddenCall(Source);
+
+        [WindowsFact]
+        public void TheCodeOfAHiddenCallIsCaptured_WhenTheTargetExits() => CheckHiddenCall(Source + Guard);
+
+        private void CheckHiddenCall(string source)
         {
             var output = Path.Combine(_directory, "dump.json");
-            Run(BuildTarget(Source), output);
+            Run(BuildTarget(source), output);
 
             using var dump = JsonDocument.Parse(File.ReadAllText(output));
             var method = dump.RootElement.GetProperty("Methods").EnumerateArray()

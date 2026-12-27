@@ -43,6 +43,10 @@ namespace Krypton.Runner
         {
             Console.WriteLine($"[Runner] Loading: {_assemblyPath}");
 
+            // A target that exits while it initializes would end this process before the dump is written.
+            ExitGuard.Install();
+            ExitGuard.Behavior = ExitGuardBehavior.Suppress;
+
             // Resolve assembly dependencies from the same directory
             var baseDir = Path.GetDirectoryName(_assemblyPath);
             AppDomain.CurrentDomain.AssemblyResolve += (s, e) =>
